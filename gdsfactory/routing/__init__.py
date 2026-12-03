@@ -11,6 +11,7 @@ from gdsfactory.routing.add_electrical_pads_top_dc import add_electrical_pads_to
 from gdsfactory.routing.add_fiber_array import add_fiber_array
 from gdsfactory.routing.add_fiber_single import add_fiber_single
 from gdsfactory.routing.add_pads import add_pads_bot, add_pads_top
+from gdsfactory.routing.fanout import fanout
 from gdsfactory.routing.fanout2x2 import fanout2x2
 from gdsfactory.routing.resolve_pins import resolve_pin_pair, resolve_pins
 from gdsfactory.routing.route_astar import route_astar
@@ -40,6 +41,7 @@ __all__ = [
     "add_fiber_single",
     "add_pads_bot",
     "add_pads_top",
+    "fanout",
     "fanout2x2",
     "resolve_pin_pair",
     "resolve_pins",

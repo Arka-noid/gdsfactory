@@ -39,6 +39,11 @@ use `route_ports_to_side` before calling `route_bundle`.
 
 ## fanout
 
+`fanout` routes a group of ports that face the same direction to a row of ports at a fixed pitch,
+for example to pack ports into a bundle before `route_bundle`, or to spread a bundle to a fiber array or pad pitch.
+
+::: gdsfactory.routing.fanout.fanout
+
 ::: gdsfactory.routing.fanout2x2
 
 ## add_fiber_array
