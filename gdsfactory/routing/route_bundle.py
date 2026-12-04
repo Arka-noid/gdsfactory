@@ -26,6 +26,7 @@ from kfactory.schematic import Constraint
 import gdsfactory as gf
 from gdsfactory.config import CONF
 from gdsfactory.routing.auto_taper import add_auto_tapers
+from gdsfactory.routing.fanout import BundleFanout, add_bundle_fanouts
 from gdsfactory.routing.resolve_pins import resolve_pins
 from gdsfactory.routing.sort_ports import get_port_x, get_port_y
 from gdsfactory.routing.utils import (
@@ -211,6 +212,7 @@ def route_bundle(
     port1: Port | None = None,
     port2: Port | None = None,
     name: str | None = None,
+    fanout: BundleFanout | None = None,
 ) -> list[ManhattanRoute]:
     """Places a bundle of routes to connect two groups of ports.
 
@@ -226,7 +228,8 @@ def route_bundle(
         cross_section: CrossSection or function that returns a cross_section.
             Required unless both layer and route_width are given. Mutually exclusive with layer.
         layer: layer to use for the route. Requires route_width. Mutually exclusive with cross_section.
-        separation: bundle separation (center to center) in um.
+        separation: gap between neighboring routes of the bundle (edge to edge) in um.
+            The bundle pitch is route_width + separation.
         bend: function for the bend. If None, follows the type of the ports being
             routed: wire_corner for an electrical route (wire_corner_sections for a
             multi-section one), bend_euler otherwise. For asymmetric cross sections,
@@ -284,6 +287,16 @@ def route_bundle(
         port2: deprecated, use ports2. Single end port for single-port routing.
         name: Name for the route. This is not important yet, but once constraints are implemented, the constraint, depending
             on the constraint class, might check against names to make enforcement or checking decisions.
+        fanout: fan the ports to the bundle pitch before routing the bundle. With
+            waypoints, each end is centered on the first or last waypoint, so the
+            bundle can start anywhere, including between the ports. "sbend" uses one
+            s-bend per route, "manhattan" two 90 deg bends, "auto" the shorter of
+            the two that fits before the first bundle corner. A dict sets style,
+            length, max_length, radius and center (see
+            ``gf.routing.fanout``). A pair (start, end) sets each end, and None
+            skips that end. The ports of each end must face the same direction.
+            The returned routes do not include the fanout sections. If None (the
+            default) the ports are routed directly.
 
     Example:
         ```python
@@ -565,6 +578,19 @@ def route_bundle(
 
     if waypoints_ is not None and len(waypoints_) >= 2:
         waypoints_ = _ensure_manhattan_waypoints(waypoints_, start_port=ports1_[0])
+
+    if fanout is not None:
+        ports1_, ports2_, waypoints_ = add_bundle_fanouts(
+            component,
+            ports1_,
+            ports2_,
+            fanout,
+            pitch=width + separation,
+            cross_section=xs,
+            waypoints=waypoints_,
+            radius=radius,
+            bend=None if isinstance(bend, tuple) else bend,
+        )
 
     def straight_um(width: float, length: float) -> gf.Component:
         return gf.get_component(

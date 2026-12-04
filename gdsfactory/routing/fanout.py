@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__all__ = ["fanout", "get_min_sbend_length"]
+__all__ = ["add_bundle_fanouts", "fanout", "get_min_sbend_length"]
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,7 +26,15 @@ from gdsfactory.typings import (
     Ports,
 )
 
-FanoutStyle = Literal["sbend", "manhattan"]
+type FanoutStyle = Literal["auto", "sbend", "manhattan"]
+type FanoutSpec = FanoutStyle | dict[str, Any]
+type BundleFanout = FanoutSpec | Sequence[FanoutSpec | None]
+
+# The bundle front starts at least this far in front of the fanout, and at least
+# one route width. The bundle router misplaces routes whose front sits on top of
+# the ports, and collides square corners closer than a route width.
+_FRONT_OFFSET = 1.0  # um
+_FANOUT_SETTINGS = {"style", "length", "max_length", "radius", "center"}
 
 _SBEND_LENGTH_MARGIN = 1.02
 
@@ -250,6 +258,49 @@ class _Placer:
         return self._connect(self.bend, self.bend_out, self.bend_in, port)
 
 
+def _plan_manhattan(
+    lanes: Sequence[_Lane],
+    start: float,
+    pitch: float,
+    radius: float,
+    placer: _Placer,
+) -> tuple[dict[int, tuple[str, float]], float, float]:
+    """Plans a Manhattan fanout.
+
+    Each route moves sideways at its own position along the port direction.
+    Within the routes that move the same way, the route that starts on the side
+    they move to moves first, so a sideways section never crosses the straight of
+    a route that has not moved yet. Routes with an offset too small for two bends
+    use a short s-bend.
+
+    Returns:
+        For each lane index, the kind of jog and where it starts, the length of
+        the short s-bends, and where the fanout ends along the port direction.
+    """
+    jog = placer.bend_lateral * 2
+    small_offsets = [abs(lane.offset) for lane in lanes if 0 < abs(lane.offset) < jog]
+    small_sbend_length = (
+        get_min_sbend_length(max(small_offsets), radius) if small_offsets else 0.0
+    )
+
+    plans: dict[int, tuple[str, float]] = {}
+    end = start
+    for sign in (-1, 1):
+        group = [lane for lane in lanes if lane.offset * sign > 1e-3]
+        group.sort(key=lambda lane: lane.lateral * sign, reverse=True)
+        cursor = start
+        for lane in group:
+            if abs(lane.offset) < jog:
+                plans[lane.index] = ("sbend", cursor)
+                end = max(end, cursor + small_sbend_length)
+                cursor += small_sbend_length + pitch
+            else:
+                plans[lane.index] = ("manhattan", cursor)
+                end = max(end, cursor + 2 * placer.bend_along)
+                cursor += pitch
+    return plans, small_sbend_length, end
+
+
 def fanout(
     component: Component,
     ports: Port | Ports,
@@ -258,6 +309,7 @@ def fanout(
     style: FanoutStyle = "sbend",
     center: float | None = None,
     length: float | None = None,
+    max_length: float | None = None,
     radius: float | None = None,
     bend: ComponentSpec | None = None,
     sbend: ComponentSpec = "bend_s",
@@ -282,13 +334,18 @@ def fanout(
         style: "sbend" moves every route sideways with one s-bend. All s-bends
             have the same length and start on the same line. "manhattan" moves
             routes sideways with two 90 deg bends. Routes with an offset too small
-            for two bends use an s-bend instead.
+            for two bends use an s-bend instead. "auto" uses the style that gives
+            the shorter fanout, s-bends on a tie. With ``length`` it only picks a
+            style that fits.
         center: position of the middle of the returned ports, as the x coordinate
             for ports facing north or south and the y coordinate for ports facing
             east or west. Defaults to the middle of the input ports.
         length: distance in um from the input port that sticks out furthest to the
             returned ports. Defaults to the shortest length that keeps the bend
             radius. Raises an error if it is too short.
+        max_length: longest allowed fanout in um, measured like ``length``.
+            "auto" only picks a style that fits. Other styles raise an error if
+            they need more.
         radius: minimum bend radius in um. Defaults to the cross-section radius.
         bend: 90 deg bend for the "manhattan" style. Defaults to ``bend_euler``
             for optical ports and ``wire_corner`` for electrical ports.
@@ -322,8 +379,8 @@ def fanout(
         return []
     if pitch <= 0:
         raise ValueError(f"pitch must be positive, got {pitch}")
-    if style not in ("sbend", "manhattan"):
-        raise ValueError(f"style must be 'sbend' or 'manhattan', got {style!r}")
+    if style not in ("auto", "sbend", "manhattan"):
+        raise ValueError(f"style must be 'auto', 'sbend' or 'manhattan', got {style!r}")
 
     xs = gf.get_cross_section(cross_section)
     if pitch <= xs.width:
@@ -374,58 +431,46 @@ def fanout(
         bend_cell = gf.get_component(bend, cross_section=xs, radius=radius)
     placer = _Placer(component, xs, straight, bend_cell, sbend)
 
-    if style == "sbend":
-        sbend_length = _get_sbend_length(
-            [lane.lateral for lane in lanes_sorted],
-            [lane.target for lane in lanes_sorted],
-            radius,
+    sbend_length = _get_sbend_length(
+        [lane.lateral for lane in lanes_sorted],
+        [lane.target for lane in lanes_sorted],
+        radius,
+    )
+    plans, small_sbend_length, manhattan_end = _plan_manhattan(
+        lanes, start, pitch, radius, placer
+    )
+    manhattan_length = manhattan_end - start
+
+    limit = min(
+        (value for value in (length, max_length) if value is not None),
+        default=None,
+    )
+    if style == "auto":
+        candidates = [("sbend", sbend_length), ("manhattan", manhattan_length)]
+        if limit is not None:
+            candidates = [
+                (name, needed) for name, needed in candidates if needed <= limit + 1e-3
+            ] or candidates
+        # the shorter one wins; s-bends on a tie
+        style = min(candidates, key=lambda candidate: candidate[1])[0]  # type: ignore[assignment]
+
+    needed = sbend_length if style == "sbend" else manhattan_length
+    if limit is not None and limit < needed - 1e-3:
+        name = "length" if limit == length else "max_length"
+        raise ValueError(
+            f"fanout needs length >= {needed:.3f} um for style={style!r}, "
+            f"radius={radius} um and pitch={pitch} um, got {name}={limit:.3f}"
         )
+
+    if style == "sbend":
         if length is not None:
-            if length < sbend_length - 1e-3:
-                raise ValueError(
-                    f"fanout needs length >= {sbend_length:.3f} um for "
-                    f"radius={radius} um and pitch={pitch} um, got length={length}"
-                )
             sbend_length = length
         for lane in lanes:
             port = placer.add_straight(lane.port, start - lane.along)
             lane.port = placer.add_sbend(port, sbend_length, lane.offset)
         return [lane.port for lane in lanes]
 
-    # Manhattan: each route moves sideways at its own position along the
-    # direction. Within routes moving the same way, the route that starts on the
-    # side the routes move to moves first, so a vertical section never crosses the
-    # straight of a route that has not moved yet.
-    jog = placer.bend_lateral * 2
-    small_offsets = [abs(lane.offset) for lane in lanes if 0 < abs(lane.offset) < jog]
-    small_sbend_length = (
-        get_min_sbend_length(max(small_offsets), radius) if small_offsets else 0.0
-    )
-
-    plans: dict[int, tuple[str, float]] = {}
-    end = start
-    for sign in (-1, 1):
-        group = [lane for lane in lanes if lane.offset * sign > 1e-3]
-        group.sort(key=lambda lane: lane.lateral * sign, reverse=True)
-        cursor = start
-        for lane in group:
-            if abs(lane.offset) < jog:
-                plans[lane.index] = ("sbend", cursor)
-                end = max(end, cursor + small_sbend_length)
-                cursor += small_sbend_length + pitch
-            else:
-                plans[lane.index] = ("manhattan", cursor)
-                end = max(end, cursor + 2 * placer.bend_along)
-                cursor += pitch
-
-    if length is not None:
-        if start + length < end - 1e-3:
-            raise ValueError(
-                f"fanout needs length >= {end - start:.3f} um for "
-                f"pitch={pitch} um and radius={radius} um, got length={length}"
-            )
-        end = start + length
-
+    end = start + length if length is not None else manhattan_end
     for lane in lanes:
         kind, position = plans.get(lane.index, ("straight", start))
         port = placer.add_straight(lane.port, position - lane.along)
@@ -442,6 +487,205 @@ def fanout(
             port = placer.add_straight(port, end - position)
         lane.port = port
     return [lane.port for lane in lanes]
+
+
+def _get_fanout_settings(spec: FanoutSpec | None) -> dict[str, Any] | None:
+    if spec is None:
+        return None
+    if isinstance(spec, str):
+        return {"style": spec}
+    if isinstance(spec, dict):
+        unknown = set(spec) - _FANOUT_SETTINGS
+        if unknown:
+            raise ValueError(
+                f"Unknown fanout settings {sorted(unknown)}. "
+                f"Valid settings are {sorted(_FANOUT_SETTINGS)}"
+            )
+        return {"style": "auto", **spec}
+    raise TypeError(f"fanout must be a style name or a dict, got {spec!r}")
+
+
+def _split_bundle_fanout(
+    fanout_spec: BundleFanout,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if isinstance(fanout_spec, str | dict):
+        settings = _get_fanout_settings(fanout_spec)
+        return settings, settings
+    specs = list(fanout_spec)
+    if len(specs) != 2:
+        raise ValueError(
+            "fanout must be one setting for both ends or a pair (start, end), "
+            f"got {fanout_spec!r}"
+        )
+    return _get_fanout_settings(specs[0]), _get_fanout_settings(specs[1])
+
+
+def _fanout_bundle_end(
+    component: Component,
+    ports: Sequence[Port],
+    waypoints: list[kf.kdb.DPoint] | None,
+    pitch: float,
+    cross_section: CrossSectionSpec,
+    settings: dict[str, Any],
+    radius: float | None,
+    bend: ComponentSpec | None,
+    name: str,
+) -> tuple[list[Port], list[kf.kdb.DPoint] | None]:
+    """Fans one end of a bundle to the bundle pitch.
+
+    ``waypoints`` start at this end of the bundle. The fanout is centered on the
+    first waypoint, and the first waypoint is moved or a point is added so the
+    bundle starts exactly at the new ports.
+    """
+    _, direction, normal = _get_lane_frame(ports)
+    first = waypoints[0] if waypoints else None
+    which = "first" if name == "start" else "last"
+    front_offset = max(_FRONT_OFFSET, gf.get_cross_section(cross_section).width)
+    settings = dict(settings)
+    if "center" not in settings and first is not None:
+        settings["center"] = first.y if direction[1] == 0 else first.x
+    settings.setdefault("radius", radius)
+    corner: kf.kdb.DPoint | None = None
+    if (
+        waypoints is not None
+        and first is not None
+        and settings["style"] == "auto"
+        and "max_length" not in settings
+    ):
+        # let "auto" pick a style that ends before the first bundle corner
+        ports_along = max(float(np.array(p.center) @ direction) for p in ports)
+        segment = np.array([waypoints[1].x - first.x, waypoints[1].y - first.y])
+        straight_on = abs(float(segment @ normal)) < 1e-3 and segment @ direction > 0
+        corner = waypoints[1] if straight_on else first
+        settings["max_length"] = (
+            float(np.array([corner.x, corner.y]) @ direction)
+            - front_offset
+            - ports_along
+        )
+
+    try:
+        new_ports = fanout(
+            component,
+            ports,
+            pitch=pitch,
+            cross_section=cross_section,
+            bend=bend,
+            auto_taper=False,
+            **settings,
+        )
+    except ValueError as e:
+        if corner is None or "max_length" not in str(e):
+            raise
+        raise ValueError(
+            f"The {name} fanout does not fit before the bundle corner at "
+            f"{corner}: {e}. Move that waypoint further from the ports."
+        ) from e
+    if waypoints is None or first is None:
+        return new_ports, waypoints
+
+    row = float(np.array(new_ports[0].center) @ direction)
+    lateral = float(np.mean([np.array(p.center) @ normal for p in new_ports]))
+    front = row + front_offset
+    start = direction * front + normal * lateral
+    start_point = kf.kdb.DPoint(float(start[0]), float(start[1]))
+
+    first_lateral = float(np.array([first.x, first.y]) @ normal)
+    second = waypoints[1]
+    segment = np.array([second.x - first.x, second.y - first.y])
+    continues_straight = abs(float(segment @ normal)) < 1e-3 and segment @ direction > 0
+
+    if abs(first_lateral - lateral) > 1e-3:
+        raise ValueError(
+            f"The {name} fanout is centered at {lateral:.3f} um but the {which} "
+            f"waypoint is at {first_lateral:.3f} um. Remove 'center' from the "
+            "fanout settings or move the waypoint."
+        )
+
+    # the first bundle corner: the second waypoint if the bundle continues in
+    # the port direction, else the first one
+    corner = second if continues_straight else first
+    corner_along = float(np.array([corner.x, corner.y]) @ direction)
+    if corner_along < front - 1e-3:
+        raise ValueError(
+            f"The {name} fanout ends at {row:.3f} um along the port direction "
+            f"{tuple(int(v) for v in direction)}, past the bundle corner at "
+            f"{corner}. Move that waypoint at least {front - corner_along:.3f} um "
+            "further from the ports, or set a shorter fanout length or "
+            "style='manhattan'."
+        )
+    if continues_straight or abs(corner_along - front) < 1e-3:
+        return new_ports, [start_point, *waypoints[1:]]
+    return new_ports, [start_point, *waypoints]
+
+
+def add_bundle_fanouts(
+    component: Component,
+    ports1: Sequence[Port],
+    ports2: Sequence[Port],
+    fanout_spec: BundleFanout,
+    pitch: float,
+    cross_section: CrossSectionSpec,
+    waypoints: Sequence[kf.kdb.DPoint] | None = None,
+    radius: float | None = None,
+    bend: ComponentSpec | None = None,
+) -> tuple[list[Port], list[Port], list[kf.kdb.DPoint] | None]:
+    """Fans both ends of a bundle to the bundle pitch, centered on the waypoints.
+
+    Used by ``route_bundle(fanout=...)``. The waypoints are the bundle centerline.
+    Each end is fanned to a row of ports at ``pitch`` centered on the first or
+    last waypoint, and the waypoints are adjusted so the bundle starts and ends
+    exactly at the new ports.
+
+    Args:
+        component: component to add the fanouts to.
+        ports1: start ports of the bundle.
+        ports2: end ports of the bundle.
+        fanout_spec: "auto", "sbend", "manhattan" or a dict with the settings
+            style, length, max_length, radius and center, for both ends. A pair
+            (start, end) sets each end, and None skips that end.
+        pitch: center-to-center pitch of the bundle in um.
+        cross_section: cross-section of the routes.
+        waypoints: bundle centerline, at least two Manhattan points.
+        radius: default bend radius in um.
+        bend: 90 deg bend for Manhattan fanouts.
+
+    Returns:
+        The new start ports, the new end ports and the adjusted waypoints.
+    """
+    start_settings, end_settings = _split_bundle_fanout(fanout_spec)
+    wps = list(waypoints) if waypoints is not None else None
+    if wps is not None and len(wps) < 2:
+        raise ValueError("A bundle fanout needs at least two waypoints.")
+
+    new_ports1 = list(ports1)
+    new_ports2 = list(ports2)
+    if start_settings is not None:
+        new_ports1, wps = _fanout_bundle_end(
+            component,
+            ports1,
+            wps,
+            pitch,
+            cross_section,
+            start_settings,
+            radius,
+            bend,
+            "start",
+        )
+    if end_settings is not None:
+        reversed_wps = wps[::-1] if wps is not None else None
+        new_ports2, reversed_wps = _fanout_bundle_end(
+            component,
+            ports2,
+            reversed_wps,
+            pitch,
+            cross_section,
+            end_settings,
+            radius,
+            bend,
+            "end",
+        )
+        wps = reversed_wps[::-1] if reversed_wps is not None else None
+    return new_ports1, new_ports2, wps
 
 
 if __name__ == "__main__":

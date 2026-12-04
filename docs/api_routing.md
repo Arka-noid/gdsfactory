@@ -42,6 +42,18 @@ use `route_ports_to_side` before calling `route_bundle`.
 `fanout` routes a group of ports that face the same direction to a row of ports at a fixed pitch,
 for example to pack ports into a bundle before `route_bundle`, or to spread a bundle to a fiber array or pad pitch.
 
+`route_bundle(..., fanout="auto")` does this at both ends of a bundle: it fans the ports to the bundle pitch
+(route width + `separation`), centered on the first and last waypoints, so the bundle can start anywhere,
+including between the ports.
+
+```python
+gf.routing.route_bundle(
+    c, ports1, ports2, cross_section="strip", separation=5,
+    waypoints=[(-100, -70), (-200, -70), (-200, 270)],
+    fanout="auto",  # or "sbend", "manhattan", a dict of settings, or a pair (start, end)
+)
+```
+
 ::: gdsfactory.routing.fanout.fanout
 
 ::: gdsfactory.routing.fanout2x2
