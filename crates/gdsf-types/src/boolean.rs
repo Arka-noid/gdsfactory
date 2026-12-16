@@ -362,6 +362,29 @@ pub fn shapes_on(rings: &[Ring]) -> Vec<Shape> {
     shapes_of_multi(union_all(&to_multi(rings).0))
 }
 
+/// `shapes` unioned with the `extra` rings, as shapes with holes kept.
+///
+/// The union a repair needs: adding a filler polygon to a region and getting the
+/// region back, holes and all, without a `Component` in between.
+///
+#[must_use]
+pub fn merge_shapes(shapes: &[Shape], extra: &[Ring]) -> Vec<Shape> {
+    let mut polygons: Vec<Polygon<f64>> = shapes.iter().map(polygon_of).collect();
+    polygons.extend(to_multi(extra).0);
+    shapes_of_multi(union_all(&polygons))
+}
+
+/// `shapes` as simple rings, holes bridged into their exteriors.
+///
+#[must_use]
+pub fn rings_of(shapes: &[Shape]) -> Vec<Ring> {
+    let mut rings = Vec::new();
+    for shape in shapes {
+        rings.extend(shape.to_rings());
+    }
+    rings
+}
+
 /// `multi` as shapes, each exterior ring kept apart from its holes.
 fn shapes_of_multi(multi: MultiPolygon<f64>) -> Vec<Shape> {
     let mut shapes = Vec::new();

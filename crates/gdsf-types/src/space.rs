@@ -143,6 +143,92 @@ pub fn space_check_capped(
     check
 }
 
+/// How many filling passes a repair runs before it gives up.
+///
+/// Each pass fills every gap it found, so the next pass sees a region whose gaps
+/// are the ones the fill's rounding left behind: a handful of passes settle a
+/// layer, and a cap keeps a pathological shape from looping for ever.
+const MAX_FIX_PASSES: usize = 12;
+
+/// Close every gap narrower than `min_space` (database units).
+///
+/// A repair by filling, not by a global grow-and-shrink: each reported gap is
+/// filled in — so a wedge between two arms, an acute corner beside another shape
+/// and a parallel gap all close — and the region is checked again, because a
+/// filler that lands a database unit short leaves a sliver. The result is the
+/// region with every gap at least `min_space` wide, as simple rings;
+/// [`fix_spacing_shapes`] is the same in the hole-keeping form.
+///
+/// `smooth` simplifies the input boundary first (Douglas-Peucker, in database
+/// units), which removes the stair-steps a fill would otherwise copy. It is not
+/// a corner fillet.
+///
+#[must_use]
+pub fn fix_spacing(shapes: &[Shape], min_space: f64, smooth: f64) -> Vec<Ring> {
+    crate::boolean::rings_of(&fix_spacing_shapes(shapes, min_space, smooth))
+}
+
+/// [`fix_spacing`] keeping holes as holes.
+///
+#[must_use]
+pub fn fix_spacing_shapes(shapes: &[Shape], min_space: f64, smooth: f64) -> Vec<Shape> {
+    let mut current: Vec<Shape> = if smooth > 0.0 {
+        shapes.iter().map(|shape| smoothed(shape, smooth)).collect()
+    } else {
+        shapes.to_vec()
+    };
+    for _ in 0..MAX_FIX_PASSES {
+        let check = space_check(&current, min_space, DEFAULT_IGNORE_ANGLE);
+        if check.is_clean() {
+            break;
+        }
+        let fills: Vec<Ring> = check
+            .violations
+            .iter()
+            .flat_map(|violation| violation.fill_rings())
+            .filter(|ring| ring.len() >= 3 && twice_area(ring) != 0)
+            .collect();
+        if fills.is_empty() {
+            break;
+        }
+        current = crate::boolean::merge_shapes(&current, &fills);
+    }
+    current
+}
+
+/// `shape` with every ring simplified by Douglas-Peucker at `tolerance`.
+fn smoothed(shape: &Shape, tolerance: f64) -> Shape {
+    let simplify_ring = |ring: &Ring| -> Ring {
+        let mut points: Vec<[f64; 2]> = ring
+            .iter()
+            .map(|point| [f64::from(point[0]), f64::from(point[1])])
+            .collect();
+        if points.len() < 3 {
+            return ring.clone();
+        }
+        points.push(points[0]);
+        let simplified = crate::simplify(&points, tolerance);
+        let mut ring: Ring = simplified[..simplified.len() - 1]
+            .iter()
+            .map(|point| [round(point[0]), round(point[1])])
+            .collect();
+        ring.dedup();
+        if ring.len() < 3 {
+            return ring;
+        }
+        ring
+    };
+    Shape {
+        outline: simplify_ring(&shape.outline),
+        holes: shape
+            .holes
+            .iter()
+            .map(simplify_ring)
+            .filter(|hole| hole.len() >= 3)
+            .collect(),
+    }
+}
+
 /// One directed edge of a ring, with the ring it belongs to.
 struct Edge {
     start: [f64; 2],
@@ -513,6 +599,15 @@ mod tests {
         space_check(&shapes(rings), min_space, DEFAULT_IGNORE_ANGLE)
     }
 
+    /// The area of a set of rings, in database units squared.
+    fn area_of(rings: &[Ring]) -> i64 {
+        rings
+            .iter()
+            .map(|ring| twice_area(ring).unsigned_abs() as i64)
+            .sum::<i64>()
+            / 2
+    }
+
     /// The merged area of the reported gaps, in twice-area over two.
     fn gap_area_of(check: &SpaceCheck) -> i64 {
         check
@@ -667,6 +762,56 @@ mod tests {
             ),
             "every gap is inside the hole, not on the plate's outline"
         );
+    }
+
+    #[test]
+    fn fix_spacing_closes_a_parallel_gap() {
+        let rings = [
+            square(0, 0, 10_000, 10_000),
+            square(10_600, 0, 20_600, 10_000),
+        ];
+        let fixed = fix_spacing(&shapes(&rings), 1000.0, 0.0);
+        assert!(space_check(&boolean::shapes_on(&fixed), 1000.0, DEFAULT_IGNORE_ANGLE).is_clean());
+        assert_eq!(
+            area_of(&fixed),
+            10_000 * 10_000 + 10_000 * 10_000 + 600 * 10_000
+        );
+    }
+
+    #[test]
+    fn fix_spacing_closes_a_wedge() {
+        // A grow-and-shrink closing reopens the wedge: only a fill holds.
+        let arm1 = square(0, -20_000, 30_000, 0);
+        let fifth = 5.0f64.to_radians();
+        let (sin, cos) = fifth.sin_cos();
+        let rotate = |point: [i32; 2]| {
+            let (x, y) = (f64::from(point[0]), f64::from(point[1]));
+            [
+                (x * cos - y * sin).round() as i32,
+                (x * sin + y * cos).round() as i32,
+            ]
+        };
+        let arm2: Ring = [[0, 600], [30_000, 600], [30_000, 2600], [0, 2600]]
+            .iter()
+            .map(|point| rotate(*point))
+            .collect();
+        let fixed = fix_spacing(&shapes(&[arm1, arm2]), 1000.0, 0.0);
+        let check = space_check(&boolean::shapes_on(&fixed), 1000.0, DEFAULT_IGNORE_ANGLE);
+        assert!(check.is_clean(), "{} gaps left", check.violations.len());
+    }
+
+    #[test]
+    fn fix_spacing_keeps_a_hole_a_hole() {
+        let outer = square(0, 0, 20_000, 20_000);
+        let hole = square(6000, 6000, 14_000, 14_000);
+        let rings = boolean::combine(
+            std::slice::from_ref(&outer),
+            std::slice::from_ref(&hole),
+            boolean::Op::Not,
+        );
+        let fixed = fix_spacing_shapes(&shapes(&rings), 1000.0, 0.0);
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].holes.len(), 1, "the hole survives the repair");
     }
 
     #[test]

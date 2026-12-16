@@ -1176,23 +1176,44 @@ impl Component {
         Ok(())
     }
 
-    /// gdsfactory's `Component.fix_spacing`: close gaps narrower than
-    /// `min_space` (microns) by a morphological **closing** — dilate by half the
-    /// space, then erode by it — rebaking the layer, which is
-    /// `over_under`'s arithmetic with a spacing's name.
+    /// gdsfactory's `Component.fix_spacing`: close every gap narrower than
+    /// `min_space` (microns) on `layer`.
     ///
-    #[pyo3(signature = (layer, min_space, recursive = false))]
+    /// The repair **fills** what the space and notch check reports — a parallel
+    /// gap, a notch, the wedge between two diverging arms, an acute corner beside
+    /// another shape — and re-checks until nothing is left, which is what a
+    /// global grow-and-shrink cannot do: the shrink reopens a corner it grew
+    /// over. `size_bias` applies a closing of that bias afterwards (microns, as
+    /// gdsfactory9's), and `smooth_factor` simplifies the boundary by up to one
+    /// database unit before filling (`0` disables it).
+    ///
+    #[pyo3(signature = (layer, min_space = 0.2, size_bias = 0.0, smooth_factor = 0.05, recursive = false))]
     fn fix_spacing(
         &mut self,
         py: Python<'_>,
         layer: &Bound<'_, PyAny>,
         min_space: f64,
+        size_bias: f64,
+        smooth_factor: f64,
         recursive: bool,
     ) -> PyResult<()> {
         let key = resolve_layer(py, layer)?;
-        let half = Session::to_dbu(min_space) / 2.0;
+        let min_space = Session::to_dbu(min_space);
+        // gdsfactory9's smoothing is capped at one database unit.
+        let smooth = if smooth_factor > 0.0 {
+            (smooth_factor * min_space).floor().min(1.0)
+        } else {
+            0.0
+        };
         let rings = region_rings(py, self, key, recursive)?;
-        rebake_region(self, key, &rings, half, -half, true);
+        let shapes = gdsf_sdk::gdsf_types::boolean::shapes_on(&rings);
+        let mut fixed = gdsf_sdk::gdsf_types::space::fix_spacing(&shapes, min_space, smooth);
+        if size_bias != 0.0 {
+            let bias = Session::to_dbu(size_bias);
+            fixed = gdsf_sdk::boolean::buffer(&fixed, bias);
+            fixed = gdsf_sdk::boolean::buffer(&fixed, -bias);
+        }
+        rebake_region(self, key, &fixed, 0.0, 0.0, true);
         Ok(())
     }
 
