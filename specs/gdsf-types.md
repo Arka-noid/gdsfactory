@@ -158,7 +158,11 @@ read back into the domain and `info`). The
 `cross_section` text is the leaf a PDK looks up
 (`demo.xsections.strip` is written `strip`). gdsfactory10 adds its own under the
 entry's `info`: the full cross-section reference (`gdsf:reference`) so a gdsfactory10
-port round-trips exactly, and the exact angle (`gdsf:angle`). Connectivity is not carried here: gdsfactory10 records it as
+port round-trips exactly, and the exact angle (`gdsf:angle`). The entry's `info`
+is also where the port's own [`Port::info`] lives: a polarization, a foundry
+pin name, a drawn width — any key except `cross_section` and gdsfactory10's
+`gdsf:`-prefixed ones — is written with the port and read back into it, so a
+PDK's port metadata survives the file in both directions. Connectivity is not carried here: gdsfactory10 records it as
 schematic terminals.
 `ingest` reads the entry back. A foreign entry with none of gdsfactory10's keys still
 imports: gdsfactory writes its `cross_section` as the key of a layout-level

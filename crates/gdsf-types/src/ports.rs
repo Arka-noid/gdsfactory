@@ -44,9 +44,20 @@ const REFERENCE_KEY: &str = "gdsf:reference";
 const ANGLE_KEY: &str = "gdsf:angle";
 
 /// A port as its metadata entry ([`PORTS_PREFIX`]-suffixed key aside).
+///
+/// The entry's `info` carries the port's own [`Port::info`] entries as well as
+/// gdsfactory10's two internal keys, so a PDK's metadata — a polarization, a
+/// foundry pin name, a drawn width — survives the file. The internal keys win
+/// on a clash, and `cross_section` is not written there: the entry's own
+/// `cross_section` key names the profile.
 #[must_use]
 pub fn port_to_meta(port: &Port) -> MetaValue {
-    let mut info = BTreeMap::new();
+    let mut info: BTreeMap<String, MetaValue> = port
+        .info
+        .iter()
+        .filter(|(key, _)| is_free_info_key(key))
+        .map(|(key, value)| (key.clone(), MetaValue::from(value)))
+        .collect();
     info.insert(
         REFERENCE_KEY.to_owned(),
         reference_to_meta(&port.cross_section),
@@ -185,10 +196,20 @@ pub fn port_from_meta_in(value: &MetaValue, profiles: &ForeignProfiles) -> Optio
     // names the built-in profile of the layer and width its `cross_section`
     // entry names, or the default layer when that entry is missing.
     let mut reference = None;
+    let mut port_info = crate::info::Info::new();
     if let Some(MetaValue::Map(info)) = entry.get("info") {
         reference = info.get(REFERENCE_KEY).and_then(reference_from_meta);
         if let Some(MetaValue::Float(exact)) = info.get(ANGLE_KEY) {
             angle = *exact;
+        }
+        // A foreign file's `info` is the port's own metadata; gdsfactory10's
+        // internal keys and the profile name are not part of it.
+        for (key, value) in info {
+            if is_free_info_key(key) {
+                if let Some(value) = value.to_info() {
+                    port_info.insert(key.clone(), value);
+                }
+            }
         }
     }
     let cross_section = reference
@@ -204,13 +225,20 @@ pub fn port_from_meta_in(value: &MetaValue, profiles: &ForeignProfiles) -> Optio
         angle,
         cross_section,
         domain: PortDomain::Unspecified,
-        info: crate::info::Info::new(),
+        info: port_info,
         mirror: false,
     };
     if let Some(MetaValue::Text(port_type)) = entry.get("port_type") {
         port.set_port_type(port_type);
     }
     Some(port)
+}
+
+/// Whether a key in a port entry's `info` map is the port's own metadata,
+/// rather than one of gdsfactory10's internal keys or the profile name the
+/// Python view derives.
+fn is_free_info_key(key: &str) -> bool {
+    key != "cross_section" && !key.starts_with("gdsf:")
 }
 
 /// The name a PDK's cross-section registry is keyed by: the leaf of a
@@ -315,6 +343,7 @@ fn param_from_meta(value: &MetaValue) -> Option<ParamValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::info::InfoValue;
 
     fn builtin_port() -> Port {
         Port {
@@ -350,6 +379,73 @@ mod tests {
         let meta = port_to_meta(&port);
         let read = port_from_meta(&meta).expect("a port");
         assert_eq!(read, port);
+    }
+
+    #[test]
+    fn a_port_own_info_travels_with_it() {
+        let mut port = builtin_port();
+        port.info.insert(
+            "polarization".to_owned(),
+            InfoValue::String("te".to_owned()),
+        );
+        port.info
+            .insert("pin".to_owned(), InfoValue::String("P1".to_owned()));
+        port.info.insert(
+            "sides".to_owned(),
+            InfoValue::List(vec![InfoValue::Int(1), InfoValue::Int(2)]),
+        );
+        let read = port_from_meta(&port_to_meta(&port)).expect("a port");
+        assert_eq!(read.info, port.info);
+    }
+
+    #[test]
+    fn internal_keys_are_not_the_ports_own_info() {
+        let mut port = builtin_port();
+        // A key the encoding owns is written once, as gdsfactory10's, and
+        // comes back as the profile, not as free metadata.
+        port.info.insert(
+            "cross_section".to_owned(),
+            InfoValue::String("stale".to_owned()),
+        );
+        port.info.insert(
+            "gdsf:reference".to_owned(),
+            InfoValue::String("stale".to_owned()),
+        );
+        let read = port_from_meta(&port_to_meta(&port)).expect("a port");
+        assert_eq!(read.cross_section, port.cross_section);
+        assert!(read.info.is_empty(), "{:?}", read.info);
+    }
+
+    #[test]
+    fn a_foreign_port_keeps_the_info_its_file_holds() {
+        // The entry gdsfactory9 writes: `info` is the port's own metadata.
+        let value = MetaValue::Map(BTreeMap::from([
+            ("name".to_owned(), MetaValue::Text("o1".to_owned())),
+            (
+                "trans".to_owned(),
+                MetaValue::Transform {
+                    angle: 180,
+                    x: 0,
+                    y: 0,
+                },
+            ),
+            (
+                "cross_section".to_owned(),
+                MetaValue::Text("rect".to_owned()),
+            ),
+            (
+                "info".to_owned(),
+                MetaValue::Map(BTreeMap::from([(
+                    "polarization".to_owned(),
+                    MetaValue::Text("te".to_owned()),
+                )])),
+            ),
+        ]));
+        let port = port_from_meta(&value).expect("a foreign port");
+        assert_eq!(
+            port.info.get("polarization"),
+            Some(&InfoValue::String("te".to_owned()))
+        );
     }
 
     #[test]
