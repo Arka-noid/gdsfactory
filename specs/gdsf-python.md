@@ -236,6 +236,14 @@ converts microns to database units and back, and holds no geometry logic:
   `fix_spacing(layer, min_space)` repair narrow features and gaps with the same
   `geo` buffer — a morphological opening and closing — and `trim(left, bottom,
   right, top, flatten=False)` clips **every** layer to the box.
+  `space_check(layer, min_space=0.2, ignore_angle=80.0, recursive=False)` is the
+  **space and notch check** a PDK runs on its own cells: it reports every place
+  two edges on `layer` are closer than `min_space` (microns) as a list of
+  `SpaceViolation`s — the near portion of each edge (`first`, `second`), the
+  `distance` between them and the `gap` quad spanning both, all in microns. A
+  notch inside one polygon counts, a hole's walls count, and a pair of edges
+  separated by material (a thin bar, a hole's rim against the plate's outline)
+  does not. See `specs/gdsf-types.md`, *Space and notch checks*, for the rules.
   `fill(fill_cell, fill_layers, exclude_layers, ...)` tiles `fill_cell` as
   **references** over the region the `(layer, keepout)` pairs define, minus the
   excludes: the

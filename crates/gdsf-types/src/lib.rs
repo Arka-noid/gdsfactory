@@ -39,6 +39,7 @@ pub mod schematic;
 pub mod schematic_layout;
 mod setting;
 pub mod simplify;
+pub mod space;
 pub mod stroke;
 pub mod symbol_edit;
 pub mod symbol_placement;

@@ -22,11 +22,15 @@ geometry, plus the step that turns `gdsii` events into them. No persistence.
   `point_in_polygon`, `port_touch`.
 - `stroke` — `Path::stroked_boundaries` / `Path::stroked_bbox`: the boundary
   region a `PATH` covers, by its width and pathtype.
-- `boolean` — the polygon-boolean **ring core**: `Layer`, `Ring`, `Op`,
-  `combine`, `union_rings`, `buffer` and `merge_elements`, pure geometry over
-  `Boundary`/`Element` with no `Component` (so `gdsf-scene` can use it without
-  the SDK). `gdsf-sdk::boolean` adds the component API on top and re-exports
-  this.
+- `boolean` — the polygon-boolean **ring core**: `Layer`, `Ring`, `Shape`, `Op`,
+  `combine`, `union_rings`, `buffer`, `merge_elements` and `shapes_on`, pure
+  geometry over `Boundary`/`Element` with no `Component` (so `gdsf-scene` can
+  use it without the SDK). `gdsf-sdk::boolean` adds the component API on top and
+  re-exports this. A `Shape` is one polygon with its holes **kept apart** from
+  the exterior (see *Shapes* below).
+- `space` — the **space and notch check**: `space_check` over shapes, the
+  violations it finds and the empty region between them, and `fix_spacing`, the
+  repair built on it (see *Space and notch checks* below).
 - `ports` — [`port_to_meta`] / [`port_from_meta`] / [`port_from_meta_in`],
   [`ForeignProfiles`] and [`PORTS_PREFIX`]: a port as its `kfactory:ports:<n>`
   metadata entry, a foreign port's layer and width from gdsfactory's
@@ -70,6 +74,48 @@ geometry, plus the step that turns `gdsii` events into them. No persistence.
 - `oasis` — [`to_oasis`] / [`from_oasis`], a [`Library`] to and from OASIS
   (SEMI P39) bytes.
 - `error` — [`IngestError`].
+
+## Shapes
+
+`boolean::Shape` is one polygon of a region: an `outline` ring and the rings of
+its `holes`, kept apart instead of bridged into one slit-ring. The exterior is
+wound counter-clockwise and each hole clockwise, so the material lies on the
+left of every directed edge — which is what lets a geometric question ("is the
+space between these two edges empty or material?") be answered from the rings
+alone. `Shape::to_rings` bridges the holes for a consumer that needs simple
+rings (a `Boundary`, an extrusion), and `boolean::shapes_on(rings)` builds the
+hole-keeping form from a layer's rings.
+
+## Space and notch checks
+
+`space::space_check(shapes, min_space, ignore_angle)` reports every pair of
+edges closer than `min_space` (database units) as a `SpaceViolation`: the near
+portion of each edge, the distance between them, and the quad spanning both. Its
+`SpaceCheck::gaps` is those quads unioned into the empty region a rule test
+reads, and `is_clean` is "no gap narrower than the minimum".
+
+The rules are the ones a corner makes necessary:
+
+- A pair of edges is compared only where the **empty space** lies between them.
+  Every edge is directed with the material on its left, so the gap side is the
+  right; a pair whose near portions lie on the other's material side is a width
+  question, not a space one. This is also why a hole's walls take part and a
+  hole's *rim against the plate's outline* does not.
+- Two edges of one ring that meet at a corner where the ring turns **left** are
+  the material's own corner and are skipped.
+- Otherwise the pair is skipped when the angle between the two edge directions
+  is such that the space opens at `ignore_angle` degrees or wider (80 by
+  default). Parallel facing edges open at 0 degrees and are always checked; a
+  5-degree wedge opens at 5 and is checked; an 85-degree corner is not. This is
+  the rule KLayout's space check applies, and the reason a square polygon
+  reports nothing.
+- A pair whose near portions are a point — shapes touching at a corner, abutted
+  walls after the region is merged — encloses no space and is not reported.
+
+The region is normalized first (`boolean::shapes_on`), so shapes that abut or
+overlap are one shape and their shared boundary is not a gap. Candidate pairs
+come from a uniform grid over the edges' boxes, so the check costs a pass over
+the edges plus the pairs that are actually close, not a pass over every pair.
 
 ## Model
 
