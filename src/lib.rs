@@ -1387,6 +1387,28 @@ impl Component {
         Ok(())
     }
 
+    /// The region on `layer` as its polygons with their **holes kept apart**: a
+    /// list of `(outline, holes)` pairs in microns, the outline the polygon's
+    /// boundary and each hole a ring of its own.
+    ///
+    /// `polygons(layer)` reads the same geometry as simple rings, each hole
+    /// bridged into its exterior by a zero-width slit, which is what a
+    /// `Boundary` can hold. This reads what the region *is*, so a caller can see
+    /// where a polygon's holes are, and `recursive` reads the placed children
+    /// through a flattened copy.
+    ///
+    #[pyo3(signature = (layer, recursive = false))]
+    fn region(
+        &self,
+        py: Python<'_>,
+        layer: &Bound<'_, PyAny>,
+        recursive: bool,
+    ) -> PyResult<Vec<(Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>> {
+        let key = resolve_layer(py, layer)?;
+        let shapes = shapes_on_layer(py, self, key, recursive)?;
+        Ok(shapes.iter().map(shape_um).collect())
+    }
+
     /// gdsfactory's `Component.get_polygons`: every layer's own boundaries, as
     /// a dict keyed by `(layer, datatype)`. `flatten` first for the whole
     /// hierarchy; `merge`, `by`, `layers` and `smooth` are not honored.
@@ -5260,17 +5282,7 @@ fn boolean(
     layer1: Option<Layer>,
     layer2: Option<Layer>,
 ) -> PyResult<Component> {
-    let op = match operation {
-        "not" => gdsf_sdk::boolean::Op::Not,
-        "and" => gdsf_sdk::boolean::Op::And,
-        "or" => gdsf_sdk::boolean::Op::Or,
-        "xor" => gdsf_sdk::boolean::Op::Xor,
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "gdsfactory.boolean: operation {other:?} is not supported"
-            )));
-        }
-    };
+    let op = boolean_op(operation)?;
     let a = boolean_operand(a)?;
     let b = boolean_operand(b)?;
     let result = gdsf_sdk::boolean::combine_components(
@@ -5288,6 +5300,58 @@ fn boolean(
         routes: None,
         store_path: current::current_store_path(),
     })
+}
+
+/// [`boolean`] read as a **region** rather than drawn: the same operands and the
+/// same layer selection, as a list of `(layer, outline, holes)` triples in
+/// microns.
+///
+/// A drawn polygon is one simple ring, a hole bridged into its exterior by a
+/// zero-width slit, because that is all a `Boundary` can hold. Here each
+/// polygon's holes are kept apart, so a caller can read where they are and a
+/// second operation does not have to read the slit back as geometry.
+///
+#[pyfunction]
+#[pyo3(signature = (a, b, operation = "not", layer = None, layer1 = None, layer2 = None))]
+fn boolean_region(
+    a: &Bound<'_, PyAny>,
+    b: &Bound<'_, PyAny>,
+    operation: &str,
+    layer: Option<Layer>,
+    layer1: Option<Layer>,
+    layer2: Option<Layer>,
+) -> PyResult<Vec<((i16, i16), Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>> {
+    let op = boolean_op(operation)?;
+    let a = boolean_operand(a)?;
+    let b = boolean_operand(b)?;
+    let regions = gdsf_sdk::boolean::combine_regions(
+        &a,
+        &b,
+        op,
+        layer1.map(|Layer(layer, datatype)| (layer, datatype)),
+        layer2.map(|Layer(layer, datatype)| (layer, datatype)),
+        layer.map(|Layer(layer, datatype)| (layer, datatype)),
+    );
+    Ok(regions
+        .iter()
+        .map(|((layer, datatype), shape)| {
+            let (outline, holes) = shape_um(shape);
+            ((*layer, *datatype), outline, holes)
+        })
+        .collect())
+}
+
+/// The boolean operation `name` denotes.
+fn boolean_op(name: &str) -> PyResult<gdsf_sdk::boolean::Op> {
+    match name {
+        "not" => Ok(gdsf_sdk::boolean::Op::Not),
+        "and" => Ok(gdsf_sdk::boolean::Op::And),
+        "or" => Ok(gdsf_sdk::boolean::Op::Or),
+        "xor" => Ok(gdsf_sdk::boolean::Op::Xor),
+        other => Err(PyValueError::new_err(format!(
+            "gdsfactory.boolean: operation {other:?} is not supported"
+        ))),
+    }
 }
 
 /// An operand of `gdsfactory.boolean`: a `Component`, or an `Instance` resolved to its
@@ -7367,6 +7431,19 @@ fn shapes_on_layer(
     Ok(gdsf_sdk::gdsf_types::boolean::shapes_on(&rings))
 }
 
+/// A region polygon for Python: its outline, then each of its holes, in microns.
+fn shape_um(
+    shape: &gdsf_sdk::gdsf_types::boolean::Shape,
+) -> (Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>) {
+    let ring = |points: &gdsf_sdk::gdsf_types::boolean::Ring| -> Vec<(f64, f64)> {
+        points
+            .iter()
+            .map(|point| (um(point[0]), um(point[1])))
+            .collect()
+    };
+    (ring(&shape.outline), shape.holes.iter().map(ring).collect())
+}
+
 /// Rebakes `component`'s own elements on `layer` with the region a buffer makes
 /// of `rings`, grown by `outward` then by `inward` (database units). The
 /// component's **references are left alone**: what a child draws on that layer is
@@ -8930,6 +9007,8 @@ mod _gdsf {
     use super::_endpoint_spine;
     #[pymodule_export]
     use super::boolean;
+    #[pymodule_export]
+    use super::boolean_region;
     #[pymodule_export]
     use super::builtin_cross_section;
     #[pymodule_export]

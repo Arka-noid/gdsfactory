@@ -12,7 +12,9 @@ use gdsf_types::Element;
 use crate::Component;
 
 pub(crate) use gdsf_types::boolean::{boundary_ring, open_ring};
-pub use gdsf_types::boolean::{buffer, combine, merge_elements, union_rings, Layer, Op, Ring};
+pub use gdsf_types::boolean::{
+    buffer, combine, combine_shapes, merge_elements, shapes_on, union_rings, Layer, Op, Ring, Shape,
+};
 
 /// Rebakes every region on each of `layers` through the buffer: grown by
 /// `outward`, then by `inward`, in database units.
@@ -112,6 +114,47 @@ pub fn combine_components(
         let b_polys = b_rings.get(&b_key).unwrap_or(&empty);
         for ring in combine(a_polys, b_polys, op) {
             result.add_polygon(layer.unwrap_or(key), &ring);
+        }
+    }
+    result
+}
+
+/// [`combine_components`] keeping each result polygon's holes apart.
+///
+/// The same operands and the same layer selection, but the result is a region —
+/// polygons with their holes — rather than a component: a hole is a hole, not a
+/// zero-width slit bridged into its exterior, so a caller can read where it is
+/// and a second operation does not have to read the bridge back as geometry.
+///
+#[must_use]
+pub fn combine_regions(
+    a: &Component,
+    b: &Component,
+    op: Op,
+    layer1: Option<Layer>,
+    layer2: Option<Layer>,
+    layer: Option<Layer>,
+) -> Vec<(Layer, Shape)> {
+    let a_rings = rings_by_layer(a, layer1);
+    let b_rings = rings_by_layer(b, layer2);
+    let mut keys: Vec<Layer> = a_rings.keys().copied().collect();
+    if matches!(op, Op::Or | Op::Xor) {
+        for key in b_rings.keys() {
+            if !a_rings.contains_key(key) {
+                keys.push(*key);
+            }
+        }
+    }
+    let empty = Vec::new();
+    let mut result: Vec<(Layer, Shape)> = Vec::new();
+    for key in keys {
+        let a_polys = a_rings.get(&key).unwrap_or(&empty);
+        let b_key = layer2.unwrap_or(key);
+        let b_polys = b_rings.get(&b_key).unwrap_or(&empty);
+        let a_shapes = shapes_on(a_polys);
+        let b_shapes = shapes_on(b_polys);
+        for shape in combine_shapes(&a_shapes, &b_shapes, op) {
+            result.push((layer.unwrap_or(key), shape));
         }
     }
     result

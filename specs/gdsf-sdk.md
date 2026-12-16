@@ -497,7 +497,12 @@ The same machinery is exposed as a general **polygon algebra** for the viewer's
 (`Vec<[i32; 2]>` in database units), `Op { And, Or, Xor, Not }`, and
 `combine(a, b, op) -> Vec<Ring>`, `union_rings(rings)` and
 `buffer(rings, distance)` (`geo`'s `Buffer`; positive expands, negative shrinks,
-**rounded joins and caps**). Before offsetting, the buffer normalizes the
+**rounded joins and caps**). `combine_shapes(a, b, op) -> Vec<Shape>` is the same
+arithmetic keeping each result polygon's holes apart, and
+`combine_regions(a, b, op, layer1, layer2, layer)` is `combine_components` with
+that result: a `(layer, shape)` per layer, for a caller that reads where a
+polygon's holes are instead of drawing them. Before offsetting, the buffer
+normalizes the
 input into real exterior and interior contours, so a zero-width hole bridge
 does not erode into a slit. Result holes use the usual bridged-ring encoding
 (with triangulation as a fallback), so they survive another operation and
