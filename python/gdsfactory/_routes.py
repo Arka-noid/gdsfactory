@@ -151,11 +151,13 @@ def _accepts_angle(bend: gt.ComponentFactory) -> bool:
         return False
 
 
-def _bend_footprint(cell: Component, radius: float | None) -> tuple[str, str, float]:
+def _bend_footprint(cell: Component) -> tuple[str, str, float]:
     """Route port names and the tangent length of a Manhattan quarter turn.
 
-    A radius-driven bend must honour its floorplan radius. A fixed corner
-    instead consumes its own footprint (half the width for a square wire).
+    The tangent is measured from the two ports: it is the only thing a router may
+    plan a corner with. `radius` is a property of a circle, not of a bend -- a
+    fixed cell imported from a library carries its own geometry and need not
+    agree with the radius its profile declares.
     """
     ports = _route_ports(cell)
     if len(ports) != 2:
@@ -173,10 +175,6 @@ def _bend_footprint(cell: Component, radius: float | None) -> tuple[str, str, fl
     if entry <= 0 or entry != exit_length:
         raise ValueError(
             f"expected equal positive bend tangents, got {entry} and {exit_length}"
-        )
-    if radius is not None and entry != _snap(radius):
-        raise ValueError(
-            f"bend footprint {entry} does not match floorplan radius {radius}"
         )
     return pin.name, pout.name, entry
 
@@ -359,7 +357,7 @@ def _plan_bends(
         effective_turn = -turn if mirror_route else turn
         spec = bend if effective_turn > 0 else (bend_right or bend)
         cell = _bend_at(spec, radius)
-        pin, pout, _ = _bend_footprint(cell, radius if _accepts_radius(spec) else None)
+        pin, pout, _ = _bend_footprint(cell)
         return cell, pin, pout
 
     if any(a[0] != b[0] and a[1] != b[1] for a, b in zip(spine, spine[1:])):

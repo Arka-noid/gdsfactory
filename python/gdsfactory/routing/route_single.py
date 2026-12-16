@@ -396,12 +396,13 @@ def _planning_radius(
     *,
     check_footprint: bool = True,
 ) -> float:
-    """Reserve at least the measured bend footprint and check the route domain.
+    """Plan the route from the bend's own port distance.
 
     A route between optical ports cannot use an electrical bend (`wire_corner`),
     and gdsfactory9 rejects it before placing anything. Ports compare by domain: an unspecified port matches any. The sample bend is built
     at the route's `radius` (when the bend takes one), so it is the bend the
-    route places, not one at the factory's default radius.
+    route places, and its measured tangent is what the corners are planned with:
+    `radius` names a circle and picks the bend, it does not describe the bend.
     """
     required = getattr(port, "domain", None)
     if not check_footprint and required in (None, "unspecified"):
@@ -424,8 +425,8 @@ def _planning_radius(
         raise ValueError(f"{count} {required!r} ports")
     if not check_footprint:
         return radius
-    _, _, tangent = _bend_footprint(sample, radius if shaped else None)
-    return max(radius, tangent)
+    _, _, tangent = _bend_footprint(sample)
+    return tangent
 
 
 def _auto_taper_ends(

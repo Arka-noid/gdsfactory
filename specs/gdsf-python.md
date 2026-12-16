@@ -1805,18 +1805,22 @@ it; a
 `radius` uses a built bend's declared radius before the shared default), and for an asymmetric cross-section with a single bend
 factory accepting `angle` a right-turn bend with `angle=-90` is derived
 automatically so off-center conductors stay continuous without mirroring; a `bend` that accepts
-`with_arc_floorplan` is pinned to `True`, so a route's `radius` is the
-**floorplan radius** its bend occupies and the spine router reserves the same
-circular footprint. Before placement, both routers check the route's `radius` against its
+`with_arc_floorplan` is pinned to `True`, so a bend built from a radius is an
+arc-floorplan bend. The corners are planned with the **port distance** of the
+bend the route places: the router builds that bend at the route's `radius` (or
+at the bend's own default), measures the tangent between its two ports, and
+plans the spine with it. `radius` therefore only selects and builds the bend - it
+is a property of a circle, not of a bend, and a fixed cell imported from a
+library, or one that also holds tapers, need not put its ports that far from the
+corner. The cell that is placed is the one that was measured, so the plan and
+the geometry agree by construction and a bend whose ports differ from the
+requested radius is not refused. Before placement, both routers check the route's `radius` against its
 cross-section's `radius_min` and raises gdsfactory's `ValueError` when it is
 smaller, unless the bend is bound with `allow_min_radius_violation=True` or
 declares no radius (a `wire_corner`, `radius=None`). The check runs in the router, not only in the bend's body, because a
-cached bend returns without running its body; the sample bend the router builds to check its port type is built at the
-route's `radius`, so it is the bend the route places. The built-in Manhattan
+cached bend returns without running its body. The built-in Manhattan
 materializer expects perpendicular cardinal ports with equal positive tangent
-lengths. Radius-driven bends must match the requested floorplan on the grid;
-an oversized bend (e.g. with extra stubs) raises before automatic tapers.
-For a fixed corner such as `wire_corner`, the planner reserves at least the
+lengths. For a fixed corner such as `wire_corner`, the planner reserves the
 measured tangent length even at radius zero. Placement aligns the intersection
 of the port tangents with the spine corner and trims each adjacent straight by
 the measured length, independent of the cell origin or extra planning clearance.
