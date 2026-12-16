@@ -270,7 +270,13 @@ converts microns to database units and back, and holds no geometry logic:
   gdsfactory compatibility but not carried. A `Port` reads back `domain`,
   `info` and `port_type` (the `info` type, else the domain name), and
   `Component.set_port_type`/`set_port_domain`/`set_port_info` change them,
-  since a port is a read-only view. gdsfactory10's positional `x`, `y`, `angle` and
+  since a port is a read-only view. `port.info` is a live view: on a
+  component's own port it reads and writes the component, so
+  `c.ports["o1"].info["polarization"] = "te"` sticks as it does on
+  gdsfactory9, and the entry is written with the port into a GDS file. On a
+  placed reference's port or a detached `Port` there is nothing to write to,
+  so a write raises a `TypeError` that names `Component.set_port_info` and
+  `add_port(info=...)` instead of losing the value. gdsfactory10's positional `x`, `y`, `angle` and
   `cross_section` remain accepted as a convenience.
 - `add_pin(name, ports)` — declares a pin: a named group of the component's own
   port names that are one connection point.
