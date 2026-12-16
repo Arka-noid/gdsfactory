@@ -1155,6 +1155,52 @@ impl Component {
             .collect())
     }
 
+    /// Select the boundaries on `layer` that relate to the region on `other`:
+    /// `interacting` (their bounding boxes meet), `overlapping` (they share
+    /// area), `touching` (they meet without sharing area) or `inside` (they lie
+    /// wholly within it), as a new component on `layer`.
+    ///
+    /// `other` is one region, read as a whole, so `inside` accepts a shape held
+    /// by two boundaries of `other` that abut. Shapes that only **touch** are
+    /// not `overlapping`: two rings that touch enclose no area. `recursive`
+    /// reads the placed children through a flattened copy and never edits them.
+    ///
+    #[pyo3(signature = (layer, other, relation = "interacting", recursive = false))]
+    fn select_shapes(
+        &self,
+        py: Python<'_>,
+        layer: &Bound<'_, PyAny>,
+        other: &Bound<'_, PyAny>,
+        relation: &str,
+        recursive: bool,
+    ) -> PyResult<Component> {
+        use gdsf_sdk::gdsf_types::select::{select, Relation};
+
+        let key = resolve_layer(py, layer)?;
+        let other_key = resolve_layer(py, other)?;
+        let Some(relation) = Relation::parse(relation) else {
+            return Err(PyValueError::new_err(format!(
+                "gdsfactory.Component.select_shapes: relation {relation:?} is not one of \
+                 \"interacting\", \"overlapping\", \"touching\" or \"inside\""
+            )));
+        };
+        let shapes = shapes_on_layer(py, self, key, recursive)?;
+        let other_shapes = shapes_on_layer(py, self, other_key, recursive)?;
+        let mut result = gdsf_sdk::Component::new("select_shapes");
+        for shape in select(&shapes, &other_shapes, relation) {
+            for ring in shape.to_rings() {
+                result.add_polygon(key, &ring);
+            }
+        }
+        Ok(Component {
+            inner: result,
+            settings: Params::new(),
+            derived_from: None,
+            routes: None,
+            store_path: self.store_path.clone(),
+        })
+    }
+
     /// gdsfactory's `Component.fix_width`: drop features narrower than
     /// `min_width` (microns) by a morphological **opening** — erode by half the
     /// width, then dilate by it — rebaking the layer. Each
@@ -7308,6 +7354,17 @@ fn region_rings(
     }
     let flat = flatten_copy(py, &component.inner, true)?;
     Ok(gdsf_sdk::boolean::rings_on(&flat, layer))
+}
+
+/// The region `component` draws on `layer`, as shapes with their holes kept.
+fn shapes_on_layer(
+    py: Python<'_>,
+    component: &Component,
+    layer: (i16, i16),
+    recursive: bool,
+) -> PyResult<Vec<gdsf_sdk::gdsf_types::boolean::Shape>> {
+    let rings = region_rings(py, component, layer, recursive)?;
+    Ok(gdsf_sdk::gdsf_types::boolean::shapes_on(&rings))
 }
 
 /// Rebakes `component`'s own elements on `layer` with the region a buffer makes

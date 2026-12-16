@@ -31,6 +31,8 @@ geometry, plus the step that turns `gdsii` events into them. No persistence.
 - `space` — the **space and notch check**: `space_check` over shapes, the
   violations it finds and the empty region between them, and `fix_spacing`, the
   repair built on it (see *Space and notch checks* below).
+- `select` — selecting shapes by how they relate to another region
+  (see *Region selection* below).
 - `ports` — [`port_to_meta`] / [`port_from_meta`] / [`port_from_meta_in`],
   [`ForeignProfiles`] and [`PORTS_PREFIX`]: a port as its `kfactory:ports:<n>`
   metadata entry, a foreign port's layer and width from gdsfactory's
@@ -127,6 +129,35 @@ stops when a pass reports nothing (or after twelve passes, so a pathological
 shape cannot loop). `smooth` simplifies the boundary first by Douglas-Peucker;
 `fix_spacing_shapes` keeps holes as holes, and `fix_spacing` returns simple
 rings for a `Boundary`.
+
+## Region selection
+
+`select::select(shapes, other, relation)` is the four selectors KLayout's
+`Region` offers, over two regions read as hole-keeping shapes:
+
+- `Relation::Interacting`: the shapes' **bounding boxes** meet. A shape whose box
+  reaches into a corner the other layer's material leaves empty is reported; one
+  a database unit clear of the layer is not.
+- `Relation::Overlapping`: the shapes share **area**. Two rings that only touch
+  enclose no area, so they are not overlapping.
+- `Relation::Touching`: the shapes meet, and share no area.
+- `Relation::Inside`: every part of the shape lies within the other region —
+  which two of that region's shapes that abut can hold together.
+
+Asked one shape at a time as a boolean of that shape against the whole other
+layer, the cost would be one overlay per shape. Asked as a region it is a pass
+over both regions' boxes to propose the pairs that can meet (a uniform grid keyed
+by the mean shape's extent, with the shapes too large to bucket indexed against
+every query), then, per pair, point and segment predicates on the integer grid:
+area is shared when a vertex of either polygon is strictly inside the other, when
+the boundaries cross through each other, or when the two have the same boundary.
+Contact is a segment meet, an endpoint on the other or a collinear overlap
+included. Only `Inside` needs overlay arithmetic — `region - other` — because
+being inside a region is not a property of one pair.
+
+A pair that merely touches is a **contact** (zero area), and the point tests are
+what tells the two apart: a vertex on the other's boundary is not strictly
+inside it.
 
 ## Model
 

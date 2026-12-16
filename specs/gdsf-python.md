@@ -251,6 +251,14 @@ converts microns to database units and back, and holds no geometry logic:
   notch inside one polygon counts, a hole's walls count, and a pair of edges
   separated by material (a thin bar, a hole's rim against the plate's outline)
   does not. See `specs/gdsf-types.md`, *Space and notch checks*, for the rules.
+  `select_shapes(layer, other, relation="interacting", recursive=False)` returns
+  the boundaries on `layer` that relate to the region on `other` as a new
+  component: `"interacting"` (their boxes meet), `"overlapping"` (they share
+  area), `"touching"` (they meet without sharing area) or `"inside"` (they lie
+  wholly within it, which two abutting boundaries of `other` can satisfy
+  together). It is one pass over both regions, not one boolean per shape; shapes
+  that only touch are **not** `overlapping`. See `specs/gdsf-types.md`, *Region
+  selection*.
   `fill(fill_cell, fill_layers, exclude_layers, ...)` tiles `fill_cell` as
   **references** over the region the `(layer, keepout)` pairs define, minus the
   excludes: the
