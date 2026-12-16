@@ -88,6 +88,16 @@ alone. `Shape::to_rings` bridges the holes for a consumer that needs simple
 rings (a `Boundary`, an extrusion), and `boolean::shapes_on(rings)` builds the
 hole-keeping form from a layer's rings.
 
+`boolean::combine_shapes(a, b, op)` is [`combine`] with the holes kept: each
+operand is a region (the non-zero filled area, as KLayout reads a layer) and the
+result is the operand's shapes with their holes, so a hole is a hole rather than
+a slit bridged into its exterior that a second operation would read back as
+geometry. `gdsf-sdk::boolean::combine_regions` is the same over two `Component`s
+with `combine_components`' layer selection, and it is what
+`gf.boolean(..., keep_holes=True)` returns. A `Boundary` has no holes, so the
+drawn form stays a bridged ring; reading a layer back with `shapes_on` recovers
+the holes, because the slit has no area.
+
 ## Space and notch checks
 
 `space::space_check(shapes, min_space, ignore_angle)` reports every pair of

@@ -534,6 +534,16 @@ and the store, or its remembered cells), so a component with children no
 longer silently contributes nothing; a reference that cannot be resolved is an
 **error**, not a silent drop.
 
+The result is drawn: one simple ring per polygon, a hole **bridged** into its
+exterior by a zero-width slit, which is all a `Boundary` can hold.
+`gf.boolean_region(a, b, operation="not", layer=None, layer1=None, layer2=None)`
+is the same operation read as a **region**: a list of `(layer, outline, holes)`
+triples in microns, each polygon's holes kept apart, so a caller sees where they
+are and a second operation does not have to read the slit back as geometry.
+`Component.region(layer, recursive=False)` reads one of a component's own layers
+the same way, and `Component.polygons(layer)` stays the simple-ring form. See
+`specs/gdsf-types.md`, *Shapes*.
+
 `gf.merge(component, layer=None)` unions a component's own boundaries into
 merged regions per layer; `layer` merges one pair and
 copies the rest, `None` merges every layer. It returns a new flat component of

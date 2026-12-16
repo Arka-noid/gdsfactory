@@ -14,10 +14,10 @@ if TYPE_CHECKING:
     from gdsfactory.component import Instance
 
 
-from gdsfactory._gdsf import boolean
+from gdsfactory._gdsf import boolean, boolean_region
 from gdsfactory._migration import mirrors
 
-__all__ = ["boolean", "get_ref_shapes"]
+__all__ = ["boolean", "boolean_region", "get_ref_shapes"]
 
 
 @mirrors(
