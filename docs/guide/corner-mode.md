@@ -9,11 +9,17 @@ acute angle. gdsfactory9 exposes the choice as `CornerMode` (`diamond_limit`,
 argument on `Component.offset` and `Component.over_under`.
 
 gdsfactory10 carries the same enum (`gf.typings.CornerMode`) and accepts the same
-argument, so gdsfactory9 code runs. But gdsfactory10's offset is `geo`'s buffer, whose
-joins are **rounded**: it does not implement five distinct corner geometries.
-Only the default, `square_limit` (`2`), is accepted silently. Asking for any
-other mode is **not honored** — gdsfactory10 warns and still offsets with the round
-corner.
+argument, so gdsfactory9 code runs. But gdsfactory10's offset is `geo`'s buffer,
+which meets a corner three ways, and it names them as **corners** rather than as
+KLayout's five modes: `offset(corner="miter")` (the default — the two edges are
+extended until they meet, and a corner sharper than 60° is cut flat),
+`corner="round"` (an arc across the corner) and `corner="bevel"` (a flat cut).
+`corner_mode` 2 (`square_limit`, gdsfactory9's default) and 4 (`no_limit`) are
+both miters and are accepted silently; 0, 1 and 3 name a diamond, an octagon or
+an acute limit, which gdsfactory10 does not draw, so asking for one **warns** and
+offsets with the miter. A miter is also `distance_y`'s partner: `offset` takes a
+distance per axis.
+
 The mode is a compatibility argument, not a switch.
 
 What the modes were really used for was repairing design rules: a
@@ -104,11 +110,13 @@ closed.bbox()
 ```
 
 `fix_spacing(layer, min_space)` and `fix_width(layer, min_width)` are the two
-repairs by name, built from the same buffer. `fix_spacing` is the closing above;
-`fix_width` is the mirror **opening** — erode by half the width, then dilate by
-it — which leaves geometry at least `min_width` wide or removes it. Eroding a
-thin arm and growing it back does not restore it, so a large `min_width` sweeps
-the arms of the test shape away, while `fix_spacing` keeps the outline:
+repairs by name. `fix_width` is the **opening** — erode by half the width, then
+dilate by it — which leaves geometry at least `min_width` wide or removes it.
+`fix_spacing` is not the closing above: it **fills** the gaps the space check
+reports, including the wedge a closing reopens, and re-checks until nothing is
+left. Eroding a thin arm and growing it back does not restore it, so a large
+`min_width` sweeps the arms of the test shape away, while `fix_spacing` keeps the
+outline:
 
 ```gdsf
 narrow = extreme_shape().copy()
@@ -132,8 +140,9 @@ from gdsfactory.typings import CornerMode
 [(mode.name, int(mode)) for mode in CornerMode]
 ```
 
-The default `square_limit` is accepted without complaint. Any other mode warns
-that it is not honored, and gdsfactory10 offsets with the round corner regardless:
+The default `square_limit` is accepted without complaint, and so is `no_limit`,
+which is the same miter extended at any angle. A chamfer mode warns that it is not
+honored, and gdsfactory10 offsets with the miter regardless:
 
 ```gdsf
 import warnings
@@ -146,9 +155,9 @@ with warnings.catch_warnings(record=True) as caught:
 str(caught[0].message)
 ```
 
-The mode cannot change the geometry, so two offsets that differ only in their
-mode produce the same polygon set — gdsfactory10 ignores the choice rather than lying
-about it:
+A chamfer mode cannot change the geometry, so two offsets that differ only in
+such a mode produce the same polygon set — gdsfactory10 ignores the choice rather
+than drawing a corner KLayout would not have drawn either:
 
 ```gdsf
 with warnings.catch_warnings():

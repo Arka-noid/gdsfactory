@@ -342,6 +342,38 @@ struct Component {
 }
 
 impl Component {
+    /// Sizes the region on `layer` by `distances` database units, meeting each
+    /// corner with `corner`, and rebakes the layer to the result.
+    fn size_layer(
+        &mut self,
+        py: Python<'_>,
+        layer: (i16, i16),
+        distances: [f64; 2],
+        corner: gdsf_sdk::gdsf_types::boolean::Corner,
+        recursive: bool,
+    ) -> PyResult<()> {
+        let shapes = shapes_on_layer(py, self, layer, recursive)?;
+        let sized = gdsf_sdk::gdsf_types::boolean::size_shapes(&shapes, distances, corner);
+        self.write_layer(layer, &sized, true);
+        Ok(())
+    }
+
+    /// Replaces `component`'s own elements on `layer` with `shapes`, holes
+    /// bridged into their exteriors because a `Boundary` holds no holes.
+    fn write_layer(
+        &mut self,
+        layer: (i16, i16),
+        shapes: &[gdsf_sdk::gdsf_types::boolean::Shape],
+        replace: bool,
+    ) {
+        if replace {
+            self.inner.remove_layers(&[layer]);
+        }
+        for ring in gdsf_sdk::gdsf_types::boolean::rings_of(shapes) {
+            self.inner.add_polygon(layer, &ring);
+        }
+    }
+
     fn to_cell(&self) -> Cell {
         self.inner.to_cell()
     }
@@ -1075,12 +1107,21 @@ impl Component {
 
     /// gdsfactory's `Component.offset`: grow (`distance` > 0, microns) or
     /// shrink (`distance` < 0) the regions on `layer`, rebaking the layer to
-    /// one region set. The joins are `geo`'s default
-    /// **rounded** ones, so the polygon set differs from gdsfactory's KLayout
-    /// region by slivers; gdsfactory's `corner_mode` is not honored and warns
-    /// when a caller asks for one.
+    /// one region set.
     ///
-    #[pyo3(signature = (layer, distance, flatten = false, corner_mode = 2, recursive = false))]
+    /// `corner` is the treatment each corner is met with: `"miter"` (the
+    /// default — a square grown by `d` stays a square, and a corner sharper
+    /// than 60° is cut), `"round"` or `"bevel"` (a flat cut). `distance_y`
+    /// sizes the y axis on its own, so `distance` and `distance_y` may differ:
+    /// both must be non-zero and of the same sign, because a size grows or
+    /// shrinks the region in both axes.
+    ///
+    /// gdsfactory's `corner_mode` is read when `corner` is absent: `2`
+    /// (square_limit, its default) and `4` (no_limit) are miters and are
+    /// silent, and the other modes warn because a diamond or octagon corner is
+    /// not one of the three treatments.
+    ///
+    #[pyo3(signature = (layer, distance, flatten = false, corner_mode = 2, recursive = false, distance_y = None, corner = None))]
     fn offset(
         &mut self,
         py: Python<'_>,
@@ -1089,22 +1130,23 @@ impl Component {
         flatten: bool,
         corner_mode: u8,
         recursive: bool,
+        distance_y: Option<f64>,
+        corner: Option<&str>,
     ) -> PyResult<()> {
-        warn_ignored_corner_mode(py, corner_mode)?;
+        let corner = resolve_corner(py, corner, corner_mode)?;
         if flatten {
             self.inner = flatten_copy(py, &self.inner, true)?;
         }
         let key = resolve_layer(py, layer)?;
-        let dbu = Session::to_dbu(distance);
-        let rings = region_rings(py, self, key, recursive)?;
-        rebake_region(self, key, &rings, dbu, 0.0, true);
+        let distances = size_distance(distance, distance_y)?;
+        self.size_layer(py, key, distances, corner, recursive)?;
         Ok(())
     }
 
     /// gdsfactory's `Component.over_under`: the morphological **closing** of
     /// the regions on `layer` — grow by `distance` (microns), then shrink by it,
     /// which welds a gap narrower than the distance and drops a feature
-    /// narrower than it.
+    /// narrower than it. `corner_mode` is read as [`offset`]'s is.
     ///
     #[pyo3(signature = (layer, distance = 0.001, remove_old_layer = true, corner_mode = 2, recursive = false))]
     fn over_under(
@@ -1116,11 +1158,13 @@ impl Component {
         corner_mode: u8,
         recursive: bool,
     ) -> PyResult<()> {
-        warn_ignored_corner_mode(py, corner_mode)?;
+        let corner = resolve_corner(py, None, corner_mode)?;
         let key = resolve_layer(py, layer)?;
         let dbu = Session::to_dbu(distance);
-        let rings = region_rings(py, self, key, recursive)?;
-        rebake_region(self, key, &rings, dbu, -dbu, remove_old_layer);
+        let shapes = shapes_on_layer(py, self, key, recursive)?;
+        let grown = gdsf_sdk::gdsf_types::boolean::size_shapes(&shapes, [dbu, dbu], corner);
+        let closed = gdsf_sdk::gdsf_types::boolean::size_shapes(&grown, [-dbu, -dbu], corner);
+        self.write_layer(key, &closed, remove_old_layer);
         Ok(())
     }
 
@@ -7619,23 +7663,64 @@ fn extract_param_none(value: &Bound<'_, PyAny>) -> PyResult<()> {
     }
 }
 
+/// The corner treatment a size meets a corner with: `corner` when the caller
+/// named one, else the one gdsfactory9's `corner_mode` asks for.
+fn resolve_corner(
+    py: Python<'_>,
+    corner: Option<&str>,
+    corner_mode: u8,
+) -> PyResult<gdsf_sdk::gdsf_types::boolean::Corner> {
+    use gdsf_sdk::gdsf_types::boolean::{Corner, MITER_LIMIT, MITER_UNLIMITED};
+
+    if let Some(name) = corner {
+        return match name {
+            "miter" => Ok(Corner::Miter(MITER_LIMIT)),
+            "round" => Ok(Corner::Round),
+            "bevel" => Ok(Corner::Bevel),
+            other => Err(PyValueError::new_err(format!(
+                "corner {other:?} is not one of \"miter\", \"round\" or \"bevel\""
+            ))),
+        };
+    }
+    match corner_mode {
+        // gdsfactory9's default: a square corner, extended.
+        2 => Ok(Corner::Miter(MITER_LIMIT)),
+        // No limit: the same miter, extended at any angle.
+        4 => Ok(Corner::Miter(MITER_UNLIMITED)),
+        other => {
+            // A diamond or octagon corner is a chamfer gdsfactory10 does not
+            // draw, and an acute limit is a miter by another name: warn rather
+            // than silently draw something else.
+            let message = format!(
+                "corner_mode={other} is not honored: gdsfactory10 meets a corner with a miter \
+                 (corner_mode 2 and 4), or with corner=\"round\" or \"bevel\""
+            );
+            py.import("warnings")?.call_method1("warn", (message,))?;
+            Ok(Corner::Miter(MITER_LIMIT))
+        }
+    }
+}
+
+/// The two sizing distances, in database units, from `distance` and an optional
+/// `distance_y` (microns).
+fn size_distance(distance: f64, distance_y: Option<f64>) -> PyResult<[f64; 2]> {
+    let dx = Session::to_dbu(distance);
+    let dy = distance_y.map_or(dx, Session::to_dbu);
+    if dx == 0.0 && dy == 0.0 {
+        return Ok([0.0, 0.0]);
+    }
+    if dx == 0.0 || dy == 0.0 || dx.signum() != dy.signum() {
+        let dy_um = distance_y.unwrap_or(distance);
+        return Err(PyValueError::new_err(format!(
+            "a size grows or shrinks the layer in both axes: distance {distance} and distance_y \
+             {dy_um} must be non-zero and of the same sign"
+        )));
+    }
+    Ok([dx, dy])
+}
+
 /// Resolve a layer name or `(layer, datatype)` pair, through the PDK for a
 /// name.
-/// Warns that `corner_mode` is not honored: gdsfactory10 buffers with `geo`'s rounded
-/// joins, so a caller asking for another corner silently got
-/// the round one unless it is told.
-///
-fn warn_ignored_corner_mode(py: Python<'_>, corner_mode: u8) -> PyResult<()> {
-    if corner_mode == 2 {
-        return Ok(());
-    }
-    let message = format!(
-        "corner_mode={corner_mode} is not honored: gdsfactory10 offsets with geo's rounded \
-         joins, the round corner"
-    );
-    py.import("warnings")?.call_method1("warn", (message,))?;
-    Ok(())
-}
 
 fn resolve_layer(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<(i16, i16)> {
     if let Ok(pair) = value.extract::<(i16, i16)>() {

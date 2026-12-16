@@ -223,17 +223,24 @@ converts microns to database units and back, and holds no geometry logic:
   per distinct child — and only this component's references move, so a cell
   another component also places is untouched where gdsfactory's edit is global.
   `extract` flattens first (its `recursive` is inherent).
-- `offset(layer, distance, flatten=False, corner_mode=2)` and
-  `over_under(layer, distance=0.001, remove_old_layer=True, corner_mode=2)` —
+- `offset(layer, distance, flatten=False, corner_mode=2, recursive=False,
+  distance_y=None, corner=None)` and `over_under(layer, distance=0.001,
+  remove_old_layer=True, corner_mode=2)` —
   gdsfactory's **region** ops: a
   `distance` is microns, `offset` grows (or shrinks, negative) the layer's
   regions and rebakes them to one region set, and `over_under` is the
   morphological closing (grow, then shrink) that welds a sub-`2·distance` gap
-  and drops a sub-`distance` feature. The joins are `geo`'s rounded ones;
-  gdsfactory's `corner_mode` is not honored and **warns** when a caller asks for
-  a corner other than the default, and the polygon set differs from
-  gdsfactory's KLayout region by slivers. `fix_width(layer, min_width)` repairs
-  narrow features with the same `geo` buffer — a morphological opening — and
+  and drops a sub-`distance` feature. `corner` is the treatment each corner is
+  met with — `"miter"` (the default: a square grown by `d` stays a square, and a
+  corner sharper than 60° is cut), `"round"` or `"bevel"` — and `distance_y`
+  sizes the y axis on its own, so `offset` takes two distances (both non-zero
+  and of one sign: a size grows or shrinks the region in both axes).
+  gdsfactory's `corner_mode` is read when `corner` is absent: `2`
+  (`square_limit`, its default) and `4` (`no_limit`) are miters and are silent;
+  a diamond or octagon corner is **not** one of the three treatments, so asking
+  for one **warns**. The polygon set differs from gdsfactory's KLayout region by
+  slivers. See `specs/gdsf-types.md`, *Sizing*. `fix_width(layer, min_width)`
+  repairs narrow features with the same buffer — a morphological opening — and
   `trim(left, bottom, right, top, flatten=False)` clips **every** layer to the
   box. `fix_spacing(layer, min_space=0.2, size_bias=0.0, smooth_factor=0.05,
   recursive=False)` is not a closing: it **fills** what `space_check` reports

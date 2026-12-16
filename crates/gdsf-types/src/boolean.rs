@@ -80,8 +80,109 @@ pub fn union_rings(rings: &[Ring]) -> Vec<Ring> {
 /// gdsfactory's default sizing corner is a **miter** (KLayout's `corner_mode=2`,
 /// which it passes to `Region.size`), not `geo`'s round default: a rectangle
 /// offset by `d` stays a rectangle. `Miter(π/3)` is a miter limit of 2, so a
-/// corner sharper than 60° is cut; gdsfactory10 honours only the default mode.
+/// corner sharper than 60° is cut.
 const SIZE_JOIN: LineJoin<f64> = LineJoin::Miter(std::f64::consts::FRAC_PI_3);
+
+/// The miter limit gdsfactory9's default corner mode applies, in radians: the
+/// sharpest interior angle kept sharp, so a corner sharper than 60° is cut flat.
+pub const MITER_LIMIT: f64 = std::f64::consts::FRAC_PI_3;
+
+/// An all-but-unlimited miter: `geo` clamps a miter limit to 1% of a half turn,
+/// which is the sharpest corner it will extend, so this is `no_limit`.
+pub const MITER_UNLIMITED: f64 = 0.01 * std::f64::consts::PI;
+
+/// How a size meets a corner of the original shape.
+///
+/// The three treatments are the ones `geo`'s buffer draws, named rather than
+/// spelled as a join: what a caller chooses is the **corner**, and which edges
+/// meet there is the buffer's business.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Corner {
+    /// Extend the two edges until they meet, so a square grown by `d` stays a
+    /// square. The parameter is the sharpest interior angle kept sharp; a
+    /// sharper corner is cut flat.
+    Miter(f64),
+    /// Cut the corner flat, one straight edge across it.
+    Bevel,
+    /// An arc across the corner.
+    Round,
+}
+
+impl Corner {
+    /// The `geo` join this corner is drawn with, or `None` for `geo`'s own round
+    /// join, which is the rounding the buffer's default uses.
+    fn join(self) -> Option<LineJoin<f64>> {
+        match self {
+            Corner::Miter(limit) => Some(LineJoin::Miter(limit)),
+            Corner::Bevel => Some(LineJoin::Bevel),
+            Corner::Round => None,
+        }
+    }
+}
+
+/// `multi` buffered by `distance`, meeting each corner with `corner`.
+fn buffered(multi: &MultiPolygon<f64>, distance: f64, corner: Corner) -> MultiPolygon<f64> {
+    let style = match corner.join() {
+        Some(join) => BufferStyle::new(distance).line_join(join),
+        None => BufferStyle::new(distance),
+    };
+    multi.buffer_with_style(style)
+}
+
+/// Sizes `shapes` by `distances` database units — grow when they are positive,
+/// shrink when negative — meeting each corner with `corner`, holes kept.
+///
+/// A single distance sizes both axes and is one `geo` buffer. Two different
+/// ones are an **anisotropic** size, drawn as an isotropic one in a stretched
+/// space: scaling by the two magnitudes turns the unit circle into the ellipse
+/// the distances ask for, and a corner is met in the stretched space the same
+/// way, so the treatment stays the caller's choice. The distances must be
+/// non-zero and have the same sign — growing one axis while shrinking the other
+/// is not a size of the region, and the x distance decides a mixed pair.
+///
+#[must_use]
+pub fn size_shapes(shapes: &[Shape], distances: [f64; 2], corner: Corner) -> Vec<Shape> {
+    let [dx, dy] = distances;
+    if shapes.is_empty() || (dx == 0.0 && dy == 0.0) {
+        return shapes.to_vec();
+    }
+    debug_assert!(
+        dx.signum() == dy.signum(),
+        "an anisotropic size needs both distances non-zero and the same sign"
+    );
+    if dx.signum() != dy.signum() || dx == 0.0 || dy == 0.0 {
+        return size_shapes(shapes, [dx, dx], corner);
+    }
+    let multi = shapes_to_multi(shapes);
+    if dx == dy {
+        return shapes_of_multi(buffered(&multi, dx, corner));
+    }
+    let scale = [dx.abs(), dy.abs()];
+    let to_stretched = |polygon: &Polygon<f64>| scaled(polygon, 1.0 / scale[0], 1.0 / scale[1]);
+    let to_real = |polygon: &Polygon<f64>| scaled(polygon, scale[0], scale[1]);
+    let stretched = MultiPolygon::new(multi.iter().map(to_stretched).collect());
+    let sized = buffered(&stretched, dx.signum(), corner);
+    shapes_of_multi(MultiPolygon::new(sized.iter().map(to_real).collect()))
+}
+
+/// `polygon` with each coordinate scaled, holes and all.
+fn scaled(polygon: &Polygon<f64>, fx: f64, fy: f64) -> Polygon<f64> {
+    let ring = |ring: &LineString<f64>| {
+        LineString::new(
+            ring.0
+                .iter()
+                .map(|point| Coord {
+                    x: point.x * fx,
+                    y: point.y * fy,
+                })
+                .collect(),
+        )
+    };
+    Polygon::new(
+        ring(polygon.exterior()),
+        polygon.interiors().iter().map(ring).collect(),
+    )
+}
 
 /// Expands (`distance` > 0) or shrinks (`distance` < 0) every ring by
 /// `distance` database units, as simple rings.
@@ -949,6 +1050,63 @@ mod tests {
         assert_eq!(rings_area(&combine(&a, &b, Op::Or)), 1_750_000);
         assert_eq!(rings_area(&combine(&a, &b, Op::Xor)), 1_500_000);
         assert_eq!(rings_area(&combine(&a, &b, Op::Not)), 750_000);
+    }
+
+    #[test]
+    fn size_shapes_grows_and_shrinks() {
+        let shapes = shapes_on(&[vec![[0, 0], [1000, 0], [1000, 1000], [0, 1000]]]);
+        let grown = size_shapes(&shapes, [100.0, 100.0], Corner::Miter(MITER_LIMIT));
+        assert_eq!(rings_area(&rings_of(&grown)), 1200 * 1200);
+        let shrunk = size_shapes(&shapes, [-100.0, -100.0], Corner::Miter(MITER_LIMIT));
+        assert_eq!(rings_area(&rings_of(&shrunk)), 800 * 800);
+    }
+
+    #[test]
+    fn size_shapes_takes_each_axis_its_own_distance() {
+        let shapes = shapes_on(&[vec![[0, 0], [1000, 0], [1000, 1000], [0, 1000]]]);
+        let sized = size_shapes(&shapes, [100.0, 200.0], Corner::Miter(MITER_LIMIT));
+        assert_eq!(rings_area(&rings_of(&sized)), 1200 * 1400);
+
+        let shrunk = size_shapes(&shapes, [-100.0, -50.0], Corner::Miter(MITER_LIMIT));
+        assert_eq!(rings_area(&rings_of(&shrunk)), 800 * 900);
+    }
+
+    #[test]
+    fn size_shapes_meets_a_corner_with_the_treatment_asked_for() {
+        let triangle = shapes_on(&[vec![[0, 0], [10_000, 0], [0, 10_000]]]);
+        let area =
+            |corner: Corner| rings_area(&rings_of(&size_shapes(&triangle, [500.0; 2], corner)));
+        let miter = area(Corner::Miter(MITER_LIMIT));
+        let bevel = area(Corner::Bevel);
+        let round = area(Corner::Round);
+        // A miter bulges past the corner, an arc less than that, and a flat cut
+        // is the chord between them: the triangle grows by the same distance
+        // three times and the three areas are ordered.
+        assert!(
+            miter > round,
+            "a miter holds more than an arc: {miter} vs {round}"
+        );
+        assert!(
+            round > bevel,
+            "an arc holds more than a flat cut: {round} vs {bevel}"
+        );
+        assert!(bevel > 50_000_000, "the triangle grows, it does not vanish");
+    }
+
+    #[test]
+    fn size_shapes_keeps_a_hole_a_hole() {
+        let plate = shapes_on(&[vec![[0, 0], [10_000, 0], [10_000, 10_000], [0, 10_000]]]);
+        let hole = vec![[4000, 4000], [6000, 4000], [6000, 6000], [4000, 6000]];
+        let holed = combine_shapes(&plate, &shapes_on(std::slice::from_ref(&hole)), Op::Not);
+        assert_eq!(
+            holed[0].holes.len(),
+            1,
+            "the plate has a hole to begin with"
+        );
+        let shrunk = size_shapes(&holed, [-1000.0, -1000.0], Corner::Miter(MITER_LIMIT));
+        assert_eq!(shrunk.len(), 1);
+        assert_eq!(shrunk[0].holes.len(), 1, "the hole grows with the shrink");
+        assert_eq!(rings_area(&rings_of(&shrunk)), 8000 * 8000 - 4000 * 4000);
     }
 
     #[test]

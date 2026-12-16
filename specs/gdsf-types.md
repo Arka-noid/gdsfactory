@@ -140,6 +140,24 @@ shape cannot loop). `smooth` simplifies the boundary first by Douglas-Peucker;
 `fix_spacing_shapes` keeps holes as holes, and `fix_spacing` returns simple
 rings for a `Boundary`.
 
+## Sizing
+
+`boolean::size_shapes(shapes, [dx, dy], corner)` grows (positive distances) or
+shrinks (negative) a region by a distance per axis and meets each corner with a
+`Corner`: `Miter(limit)` extends the two edges until they meet — a square grown
+by `d` stays a square — and cuts flat any corner sharper than the limit, `Bevel`
+cuts the corner flat, and `Round` draws an arc across it. One distance for both
+axes is one `geo` buffer. Two are an **anisotropic** size, drawn as an isotropic
+one in a stretched space: scaling by the two magnitudes turns the unit circle
+into the ellipse the distances ask for, and a corner is met in the stretched
+space the same way, so the treatment stays the caller's. The distances must be
+non-zero and of one sign, because a size grows or shrinks the region in both
+axes and one of each is not a size of it. Holes are kept as holes: growing the
+region shrinks a hole, and it stays a hole.
+
+`MITER_LIMIT` is gdsfactory9's default corner mode (60°: sharper corners are
+cut) and `MITER_UNLIMITED` is `geo`'s own floor, which is `no_limit`.
+
 ## Region selection
 
 `select::select(shapes, other, relation)` is the four selectors KLayout's
