@@ -280,6 +280,110 @@ fn union_fold(polygons: &[Polygon<f64>]) -> MultiPolygon<f64> {
     }
 }
 
+/// One polygon of a region: its exterior ring and the rings of its holes.
+///
+/// A hole is kept apart from the exterior rather than bridged into it, so a
+/// geometric question about a region — is this corner a notch? did this
+/// boolean keep the hole? — can see the hole as the loop it is. The exterior is
+/// wound counter-clockwise and each hole clockwise, so the material lies on the
+/// left of every directed edge; [`to_rings`] bridges the holes for a consumer
+/// that needs simple rings (a `Boundary`, an extrusion).
+///
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Shape {
+    /// The outer ring, counter-clockwise.
+    pub outline: Ring,
+    /// Each interior ring, clockwise.
+    pub holes: Vec<Ring>,
+}
+
+impl Shape {
+    /// A shape from its exterior ring, with no holes.
+    #[must_use]
+    pub fn new(outline: Ring) -> Shape {
+        Shape {
+            outline: positive(&outline),
+            holes: Vec::new(),
+        }
+    }
+
+    /// Every ring, the exterior first.
+    pub fn rings(&self) -> impl Iterator<Item = &Ring> {
+        std::iter::once(&self.outline).chain(self.holes.iter())
+    }
+
+    /// The shape as simple rings, holes bridged into their exterior.
+    #[must_use]
+    pub fn to_rings(&self) -> Vec<Ring> {
+        from_multi(MultiPolygon::new(vec![polygon_of(self)]))
+    }
+}
+
+/// The signed twice-area of a ring, positive when it is wound
+/// counter-clockwise.
+#[must_use]
+pub fn twice_area(ring: &Ring) -> i64 {
+    let mut twice = 0i64;
+    for index in 0..ring.len() {
+        let next = (index + 1) % ring.len();
+        twice += i64::from(ring[index][0]) * i64::from(ring[next][1])
+            - i64::from(ring[next][0]) * i64::from(ring[index][1]);
+    }
+    twice
+}
+
+fn polygon_of(shape: &Shape) -> Polygon<f64> {
+    let ring = |points: &Ring| {
+        LineString::new(
+            points
+                .iter()
+                .map(|point| Coord {
+                    x: f64::from(point[0]),
+                    y: f64::from(point[1]),
+                })
+                .collect(),
+        )
+    };
+    Polygon::new(
+        ring(&open_ring(&positive(&shape.outline))),
+        shape
+            .holes
+            .iter()
+            .map(|hole| ring(&open_ring(&negative(hole))))
+            .collect(),
+    )
+}
+
+/// Every element's region on `layer` — boundaries and stroked paths — as shapes
+/// with their holes kept, unioned into one non-zero region.
+///
+#[must_use]
+pub fn shapes_on(rings: &[Ring]) -> Vec<Shape> {
+    shapes_of_multi(union_all(&to_multi(rings).0))
+}
+
+/// `multi` as shapes, each exterior ring kept apart from its holes.
+fn shapes_of_multi(multi: MultiPolygon<f64>) -> Vec<Shape> {
+    let mut shapes = Vec::new();
+    for polygon in multi {
+        let outline = ring_of(&without_closing_point(polygon.exterior().0.clone()));
+        if outline.len() < 3 {
+            continue;
+        }
+        let holes: Vec<Ring> = polygon
+            .interiors()
+            .iter()
+            .map(|interior| negative(&ring_of(&without_closing_point(interior.0.clone()))))
+            .filter(|hole| hole.len() >= 3)
+            .collect();
+        shapes.push(Shape {
+            outline: positive(&outline),
+            holes,
+        });
+    }
+    shapes
+}
+
 pub fn boundary_ring(boundary: &Boundary) -> Ring {
     boundary
         .xy

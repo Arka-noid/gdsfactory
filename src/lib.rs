@@ -165,6 +165,52 @@ fn um_points(xy: &[i32]) -> Vec<(f64, f64)> {
 }
 
 /// A drawn component under construction: a thin binding over
+/// One place two edges are closer than a minimum space, as
+/// `Component.space_check` reports it.
+///
+/// `first` and `second` are the near portions of the two edges (each two `(x, y)`
+/// points, in microns), `distance` is the gap between them, and `gap` is the quad
+/// spanning both portions — the empty region the rule is about.
+///
+#[pyclass(from_py_object)]
+#[derive(Clone)]
+pub(crate) struct SpaceViolation {
+    #[pyo3(get)]
+    first: [(f64, f64); 2],
+    #[pyo3(get)]
+    second: [(f64, f64); 2],
+    #[pyo3(get)]
+    distance: f64,
+    #[pyo3(get)]
+    gap: Vec<(f64, f64)>,
+}
+
+impl SpaceViolation {
+    fn new(violation: gdsf_sdk::gdsf_types::space::SpaceViolation) -> SpaceViolation {
+        let points = |pair: [[f64; 2]; 2]| pair.map(|point| (um_f(point[0]), um_f(point[1])));
+        SpaceViolation {
+            first: points(violation.first),
+            second: points(violation.second),
+            distance: um_f(violation.distance),
+            gap: violation
+                .gap
+                .iter()
+                .map(|point| (um(point[0]), um(point[1])))
+                .collect(),
+        }
+    }
+}
+
+#[pymethods]
+impl SpaceViolation {
+    fn __repr__(&self) -> String {
+        format!(
+            "SpaceViolation(distance={}, first={:?}, second={:?})",
+            self.distance, self.first, self.second
+        )
+    }
+}
+
 /// A project circuit file read into the SDK, so its flat exports project the
 /// **file** (its authored routes and all) rather than a component's recorded
 /// circuit.
@@ -1110,6 +1156,37 @@ impl Component {
         let rings = region_rings(py, self, key, recursive)?;
         rebake_region(self, key, &rings, dbu, -dbu, remove_old_layer);
         Ok(())
+    }
+
+    /// The space and notch check: every place two edges on `layer` are closer
+    /// than `min_space` (microns), as the empty region between them.
+    ///
+    /// A notch inside one polygon counts, a hole's walls count, and shapes that
+    /// merely touch at a corner are a zero-width gap and are not reported. A
+    /// pair of edges that meet at a corner of the material — the shape's own
+    /// corner, or a gap that opens at `ignore_angle` or wider — is not a
+    /// violation. `recursive` reads the placed children through a flattened copy
+    /// and never edits them.
+    ///
+    #[pyo3(signature = (layer, min_space = 0.2, ignore_angle = 80.0, recursive = false))]
+    fn space_check(
+        &self,
+        py: Python<'_>,
+        layer: &Bound<'_, PyAny>,
+        min_space: f64,
+        ignore_angle: f64,
+        recursive: bool,
+    ) -> PyResult<Vec<SpaceViolation>> {
+        let key = resolve_layer(py, layer)?;
+        let rings = region_rings(py, self, key, recursive)?;
+        let min_space = Session::to_dbu(min_space);
+        let shapes = gdsf_sdk::gdsf_types::boolean::shapes_on(&rings);
+        let check = gdsf_sdk::gdsf_types::space::space_check(&shapes, min_space, ignore_angle);
+        Ok(check
+            .violations
+            .into_iter()
+            .map(SpaceViolation::new)
+            .collect())
     }
 
     /// gdsfactory's `Component.fix_width`: drop features narrower than
@@ -9077,4 +9154,6 @@ mod _gdsf {
     use super::Session;
     #[pymodule_export]
     use super::SettingsView;
+    #[pymodule_export]
+    use super::SpaceViolation;
 }
