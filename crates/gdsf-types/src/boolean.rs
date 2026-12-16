@@ -317,6 +317,38 @@ impl Shape {
     pub fn to_rings(&self) -> Vec<Ring> {
         from_multi(MultiPolygon::new(vec![polygon_of(self)]))
     }
+
+    /// Whether `point` lies in the shape's material.
+    ///
+    /// The rings are counted with the even-odd rule, which is how the outline
+    /// and its holes compose: a point inside a hole crosses two rings, so it is
+    /// outside the material. A point **on** a ring is not answered — a caller
+    /// that cares asks [`on_boundary`](crate::select) first.
+    ///
+    #[must_use]
+    pub fn contains(&self, point: [i32; 2]) -> bool {
+        let mut inside = false;
+        for ring in self.rings() {
+            let count = ring.len();
+            if count < 3 {
+                continue;
+            }
+            let mut previous = count - 1;
+            for index in 0..count {
+                let [xi, yi] = ring[index];
+                let [xj, yj] = ring[previous];
+                if (yi > point[1]) != (yj > point[1]) {
+                    let crossing = f64::from(xi)
+                        + f64::from(point[1] - yi) * f64::from(xj - xi) / f64::from(yj - yi);
+                    if f64::from(point[0]) < crossing {
+                        inside = !inside;
+                    }
+                }
+                previous = index;
+            }
+        }
+        inside
+    }
 }
 
 /// The signed twice-area of a ring, positive when it is wound
@@ -352,6 +384,39 @@ fn polygon_of(shape: &Shape) -> Polygon<f64> {
             .map(|hole| ring(&open_ring(&negative(hole))))
             .collect(),
     )
+}
+
+/// `shapes` as a multi-polygon, each shape one polygon with its holes.
+fn shapes_to_multi(shapes: &[Shape]) -> MultiPolygon<f64> {
+    MultiPolygon::new(shapes.iter().map(polygon_of).collect())
+}
+
+/// Applies `op` to two regions, keeping each result polygon's holes apart.
+///
+/// [`combine`] is the same arithmetic for simple rings; this one keeps a hole a
+/// hole instead of bridging it into its exterior, so a caller can ask a polygon
+/// what its holes are and a second operation does not have to read a zero-width
+/// slit back as geometry. Each operand is a **region**: both fill under the
+/// non-zero rule, so overlapping polygons in one operand count as their union,
+/// as KLayout's regions do.
+///
+#[must_use]
+pub fn combine_shapes(a: &[Shape], b: &[Shape], op: Op) -> Vec<Shape> {
+    let left = shapes_to_multi(a);
+    let right = shapes_to_multi(b);
+    let result = match op {
+        Op::And => left.intersection_with_fill_rule(&right, FillRule::NonZero),
+        // A union over many polygons must not be one overlay over the whole
+        // set: see [`union_all`].
+        Op::Or => {
+            let mut polygons = left.0;
+            polygons.extend(right.0);
+            union_all(&polygons)
+        }
+        Op::Xor => left.xor_with_fill_rule(&right, FillRule::NonZero),
+        Op::Not => left.difference_with_fill_rule(&right, FillRule::NonZero),
+    };
+    shapes_of_multi(result)
 }
 
 /// Every element's region on `layer` — boundaries and stroked paths — as shapes
