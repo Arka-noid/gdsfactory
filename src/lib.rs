@@ -2146,6 +2146,7 @@ impl Component {
                     component: component_ptr,
                     port: added_name,
                 }),
+                owner: Some(slf.unbind()),
             },
         )
     }
@@ -3031,6 +3032,165 @@ impl InfoView {
     }
 }
 
+/// A live, dict-like view of one port's `info` ([`PortView::info`]).
+///
+/// gdsfactory9's `Port.info` is the port's own dict, so PDK code writes to it
+/// and the write stays: a render width, a foundry pin name, a polarization. A
+/// gdsfactory10 `Port` is a read-only snapshot, so the view refers back to the
+/// component it came from and the port's name — a write goes through
+/// `Component::set_port_info`, which is not part of the content address
+/// and does not change a stored cell's content address.
+///
+/// A view of a placed reference's port, or of a detached `Port`, has no
+/// component to write to, so a write raises and names the two ways that do work
+/// instead of losing the value silently.
+///
+#[pyclass(name = "PortInfo")]
+struct PortInfoView {
+    port: String,
+    owner: Option<Py<Component>>,
+    snapshot: Info,
+    cross_section: String,
+}
+
+impl PortInfoView {
+    /// The port's `info` as the model holds it, plus the cross-section name the
+    /// port derives when its `info` does not set one.
+    fn read(&self, py: Python<'_>) -> PyResult<Info> {
+        let mut info = match &self.owner {
+            Some(parent) => {
+                let component = parent.bind(py).try_borrow()?;
+                let port = component.inner.port(&self.port).ok_or_else(|| {
+                    PyKeyError::new_err(format!("the component has no port {:?}", self.port))
+                })?;
+                port.info.clone()
+            }
+            None => self.snapshot.clone(),
+        };
+        if !self.cross_section.is_empty() {
+            info.entry("cross_section".to_owned())
+                .or_insert_with(|| InfoValue::String(self.cross_section.clone()));
+        }
+        Ok(info)
+    }
+
+    /// Replaces the port's metadata on the component that owns it.
+    fn write(&self, py: Python<'_>, info: Info) -> PyResult<()> {
+        let Some(parent) = &self.owner else {
+            return Err(PyTypeError::new_err(format!(
+                "port {:?} info is read-only: it is a snapshot of a placed reference's port \
+                 or of a detached Port. Set it with \
+                 `Component.set_port_info({:?}, {{...}})`, or pass `info=` to `add_port`.",
+                self.port, self.port
+            )));
+        };
+        let mut component = parent.bind(py).try_borrow_mut()?;
+        component.inner.set_port_info(&self.port, info);
+        Ok(())
+    }
+}
+
+#[pymethods]
+impl PortInfoView {
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.read(py)?.len())
+    }
+
+    fn __contains__(&self, py: Python<'_>, key: &str) -> PyResult<bool> {
+        Ok(self.read(py)?.contains_key(key))
+    }
+
+    fn __getitem__(&self, py: Python<'_>, key: &str) -> PyResult<Py<PyAny>> {
+        let info = self.read(py)?;
+        let value = info
+            .get(key)
+            .ok_or_else(|| PyKeyError::new_err(key.to_owned()))?;
+        info_to_py(py, value)
+    }
+
+    fn __setitem__(&self, py: Python<'_>, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut info = self.read(py)?;
+        info.insert(key.to_owned(), info_from_py(value)?);
+        self.write(py, info)
+    }
+
+    fn __delitem__(&self, py: Python<'_>, key: &str) -> PyResult<()> {
+        let mut info = self.read(py)?;
+        if info.remove(key).is_none() {
+            return Err(PyKeyError::new_err(key.to_owned()));
+        }
+        self.write(py, info)
+    }
+
+    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(pyo3::types::PyList::new(py, self.keys(py)?)?
+            .try_iter()?
+            .into_any()
+            .unbind())
+    }
+
+    fn keys(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        Ok(self.read(py)?.into_keys().collect())
+    }
+
+    fn values(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let list = pyo3::types::PyList::empty(py);
+        for (_, value) in self.read(py)? {
+            list.append(info_to_py(py, &value)?)?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    fn items(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let list = pyo3::types::PyList::empty(py);
+        for (key, value) in self.read(py)? {
+            list.append((key, info_to_py(py, &value)?))?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    #[pyo3(signature = (key, default = None))]
+    fn get(
+        &self,
+        py: Python<'_>,
+        key: &str,
+        default: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        match self.read(py)?.get(key) {
+            Some(value) => info_to_py(py, value),
+            None => Ok(default.map_or_else(|| py.None(), |value| value.clone().unbind())),
+        }
+    }
+
+    fn update(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<()> {
+        let builtins = py.import("builtins")?;
+        let dict = builtins.getattr("dict")?.call1((other,))?;
+        let Ok(dict) = dict.cast::<pyo3::types::PyDict>() else {
+            return Err(PyTypeError::new_err("port info: update needs a mapping"));
+        };
+        let mut info = self.read(py)?;
+        for (key, value) in dict.iter() {
+            info.insert(key.extract::<String>()?, info_from_py(&value)?);
+        }
+        self.write(py, info)
+    }
+
+    fn copy(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        info_to_py(py, &InfoValue::Map(self.read(py)?))
+    }
+
+    fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(InfoValue::Map(self.read(py)?) == info_from_py(other)?)
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(info_to_py(py, &InfoValue::Map(self.read(py)?))?
+            .bind(py)
+            .repr()?
+            .to_string())
+    }
+}
+
 /// A frozen, read-only mapping of a component's `settings`.
 /// It holds the component; there is no `__setitem__`, so writing raises.
 ///
@@ -3160,8 +3320,10 @@ impl SettingsView {
 }
 
 /// A port, read-only: a component's or a placed reference's, in microns.
+///
+/// Its `info` is a live view when the port belongs to a component the caller
+/// can write back to, and a frozen snapshot otherwise.
 #[pyclass(name = "Port", frozen, from_py_object)]
-#[derive(Clone)]
 struct PortView {
     inner: gdsf_sdk::Port,
     /// The reference this port belongs to, when it was handed out by a
@@ -3169,6 +3331,22 @@ struct PortView {
     /// the new interface port and the child port are one net.
     ///
     origin: Option<PortOrigin>,
+    /// The component whose interface port this is, when it is one: its `info`
+    /// writes through to it. `None` for a placed reference's port and for a
+    /// detached `Port`, which are snapshots.
+    owner: Option<Py<Component>>,
+}
+
+impl Clone for PortView {
+    /// A copy of the value, not of the port: it carries no owner, so its `info`
+    /// view cannot write back to the component the original came from.
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            origin: self.origin.clone(),
+            owner: None,
+        }
+    }
 }
 
 /// Where a port came from: either a placed reference's port or an enclosing
@@ -3282,6 +3460,7 @@ impl PortView {
         Ok(PortView {
             inner,
             origin: None,
+            owner: None,
         })
     }
 
@@ -3373,15 +3552,29 @@ impl PortView {
         self.inner.cross_section.summary()
     }
 
-    /// gdsfactory9's `Port.info`: its metadata, a copy. gdsfactory10
-    /// adds the cross-section name, as gdsfactory's `add_port` does, unless
-    /// the port's own `info` sets one.
+    /// gdsfactory9's `Port.info`: its metadata. gdsfactory10 adds the
+    /// cross-section name, as gdsfactory's `add_port` does, unless the port's
+    /// own `info` sets one.
+    ///
+    /// The result is a live view: a component's own port reads and writes the
+    /// component, so `c.ports["o1"].info["polarization"] = "te"` sticks, as it
+    /// does on gdsfactory9. A placed reference's port and a
+    /// detached `Port` are snapshots, so their view raises on a write instead of
+    /// losing it.
     #[getter]
     fn info(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let mut info = self.inner.info.clone();
-        info.entry("cross_section".to_owned())
-            .or_insert_with(|| InfoValue::String(self.inner.cross_section.summary()));
-        info_to_py(py, &InfoValue::Map(info))
+        let snapshot = self.inner.info.clone();
+        let cross_section = self.inner.cross_section.summary();
+        Ok(Py::new(
+            py,
+            PortInfoView {
+                port: self.inner.name.clone(),
+                owner: self.owner.as_ref().map(|owner| owner.clone_ref(py)),
+                snapshot,
+                cross_section,
+            },
+        )?
+        .into_any())
     }
 
     /// The physical domain it carries: `"optical"`, `"electrical"` or
@@ -3705,17 +3898,24 @@ impl Ports {
             origin: Some(
                 PortsOwner::Instance(component.clone_ref(py), *reference).origin_for(&element),
             ),
+            owner: None,
         })
     }
 
     /// A view of `port`, tagged with this collection's origin.
-    fn view(&self, port: &gdsf_sdk::Port) -> PortView {
+    fn view(&self, py: Python<'_>, port: &gdsf_sdk::Port) -> PortView {
         PortView {
             inner: port.clone(),
             origin: self
                 .owner
                 .as_ref()
                 .map(|owner| owner.origin_for(&port.name)),
+            // Only an interface port belongs to a component that can take a
+            // write back; a placed reference's port is the child's, a snapshot.
+            owner: match &self.owner {
+                Some(PortsOwner::Interface(component)) => Some(component.clone_ref(py)),
+                Some(PortsOwner::Instance(..)) | None => None,
+            },
         }
     }
 }
@@ -3746,7 +3946,7 @@ impl Ports {
                     })?
             }
         };
-        Ok(self.view(port))
+        Ok(self.view(py, port))
     }
 
     fn __len__(&self) -> usize {
@@ -3797,7 +3997,7 @@ impl Ports {
     }
 
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let ports: Vec<PortView> = self.ports.iter().map(|port| self.view(port)).collect();
+        let ports: Vec<PortView> = self.ports.iter().map(|port| self.view(py, port)).collect();
         Ok(pyo3::types::PyList::new(py, ports)?
             .try_iter()?
             .into_any()
@@ -3816,7 +4016,7 @@ impl Ports {
             .ports
             .iter()
             .rev()
-            .map(|port| self.view(port))
+            .map(|port| self.view(py, port))
             .collect();
         Ok(pyo3::types::PyList::new(py, ports)?
             .try_iter()?
@@ -9301,6 +9501,8 @@ mod _gdsf {
     use super::Instance;
     #[pymodule_export]
     use super::LayerValue;
+    #[pymodule_export]
+    use super::PortInfoView;
     #[pymodule_export]
     use super::PortView;
     #[pymodule_export]

@@ -294,7 +294,14 @@ converts microns to database units and back, and holds no geometry logic:
   mirror bit unless `mirror=` explicitly overrides it. A `Port` reads back `domain`,
   `info` and `port_type` (the `info` type, else the domain name), and
   `Component.set_port_type`/`set_port_domain`/`set_port_info` change them,
-  since a port is a read-only view. `Port.info` is a JSON-serializable
+  since a port is a read-only view. `port.info` is a live view on a
+  **component's own** port: `c.ports["o1"].info[key] = value` (and `del`,
+  `update`) reach the component through `set_port_info`, so a PDK's annotation
+  sticks as it does on gdsfactory9, and the entry is written with the port into
+  a GDS file. A placed reference's port and a detached `Port`
+  have no component behind them, so their `info` is a frozen snapshot and a
+  write raises a `TypeError` naming `Component.set_port_info` and
+  `add_port(info=...)`. `Port.info` is a JSON-serializable
   snapshot. Mutating the snapshot, including nested maps and lists, raises
   a `TypeError` directing the caller to `Component.set_port_info(name, info)`
   rather than silently discarding a write to a copy. `copy.deepcopy(port.info)`

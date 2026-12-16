@@ -56,8 +56,17 @@ def _freeze_info(value: object) -> object:
 
 
 def _port_info(self: Port, getter: property = Port.info) -> object:
-    """Read-only metadata snapshot. Use Component.set_port_info to replace it."""
-    return _freeze_info(getter.__get__(self, Port))
+    """Metadata view: live on a component's own port, frozen elsewhere.
+
+    A component's own port hands out a `PortInfo`, which writes through to the
+    component; a placed reference's port and a detached `Port`
+    have no component behind them, so their dict is a frozen snapshot and a
+    write raises instead of vanishing.
+    """
+    value = getter.__get__(self, Port)
+    if isinstance(value, _gdsf.PortInfo):
+        return value
+    return _freeze_info(value)
 
 
 # The generated stub already exposes the read-only property.
