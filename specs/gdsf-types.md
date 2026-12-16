@@ -117,6 +117,17 @@ overlap are one shape and their shared boundary is not a gap. Candidate pairs
 come from a uniform grid over the edges' boxes, so the check costs a pass over
 the edges plus the pairs that are actually close, not a pass over every pair.
 
+`space::fix_spacing(shapes, min_space, smooth)` closes the gaps the check
+reports. It is a **fill**, not a grow-and-shrink: each violation's gap is filled
+in — so a parallel gap, a notch, the wedge between two diverging arms and an
+acute corner beside another shape all close, which an offset pair cannot do
+because the erosion reopens the corner it grew over — and the region is checked
+again, because a filler rounded one database unit short leaves a sliver. It
+stops when a pass reports nothing (or after twelve passes, so a pathological
+shape cannot loop). `smooth` simplifies the boundary first by Douglas-Peucker;
+`fix_spacing_shapes` keeps holes as holes, and `fix_spacing` returns simple
+rings for a `Boundary`.
+
 ## Model
 
 - `Library` owns an arena of `Cell`s addressed by `CellId` (a stable index,

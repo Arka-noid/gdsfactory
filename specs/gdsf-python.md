@@ -232,10 +232,17 @@ converts microns to database units and back, and holds no geometry logic:
   and drops a sub-`distance` feature. The joins are `geo`'s rounded ones;
   gdsfactory's `corner_mode` is not honored and **warns** when a caller asks for
   a corner other than the default, and the polygon set differs from
-  gdsfactory's KLayout region by slivers. `fix_width(layer, min_width)` and
-  `fix_spacing(layer, min_space)` repair narrow features and gaps with the same
-  `geo` buffer — a morphological opening and closing — and `trim(left, bottom,
-  right, top, flatten=False)` clips **every** layer to the box.
+  gdsfactory's KLayout region by slivers. `fix_width(layer, min_width)` repairs
+  narrow features with the same `geo` buffer — a morphological opening — and
+  `trim(left, bottom, right, top, flatten=False)` clips **every** layer to the
+  box. `fix_spacing(layer, min_space=0.2, size_bias=0.0, smooth_factor=0.05,
+  recursive=False)` is not a closing: it **fills** what `space_check` reports
+  and re-checks until nothing is left, so a parallel gap, a notch, the wedge
+  between two diverging arms and an acute corner beside another shape all close
+  (a grow-and-shrink reopens what it grew over). `size_bias` closes the repaired
+  region by that bias afterwards (microns, gdsfactory9's), and `smooth_factor`
+  simplifies the boundary by up to one database unit before filling (`0`
+  disables it).
   `space_check(layer, min_space=0.2, ignore_angle=80.0, recursive=False)` is the
   **space and notch check** a PDK runs on its own cells: it reports every place
   two edges on `layer` are closer than `min_space` (microns) as a list of

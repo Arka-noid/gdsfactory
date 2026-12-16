@@ -383,8 +383,9 @@ def test_get_paths() -> None:
     "the component's own polygons and never mutating referenced shared child "
     "cells, unlike gdsfactory9's recursive `begin_shapes_rec` rebake), leaving "
     "the referenced `ring_single` slab untouched at 558.210068 um^2; even on "
-    "a flattened ring, `geo`'s miter-join buffer yields 558.224232 um^2 vs "
-    "gdsfactory9's 558.356648 um^2"
+    "a flattened ring, filling the gaps the space check reports yields "
+    "559.252235 um^2 vs gdsfactory9's 558.356648 um^2, because the two repairs "
+    "join the shapes with different slivers"
 )
 def test_fix_min_space() -> None:
     c = gf.Component()
