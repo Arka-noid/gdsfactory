@@ -2,7 +2,7 @@
 
 *Generated from [`notebooks/`](https://github.com/gdsfactory/gdsfactory/tree/main/notebooks) by `scripts/gen_notebook_docs.py` (`just docs-gen`); do not edit by hand.*
 
-**13 interactive notebooks** (152 executable cells) covering tutorials, spine-materializer routing, cross-sections, dummy fill, and off-grid geometry. Every notebook runs directly in your browser against the real `gdsfactory10` SDK compiled to WebAssembly, and is checked natively by `just notebooks-check` and `just docs-exec-check`.
+**14 interactive notebooks** (158 executable cells) covering tutorials, spine-materializer routing, cross-sections, dummy fill, and off-grid geometry. Every notebook runs directly in your browser against the real `gdsfactory10` SDK compiled to WebAssembly, and is checked natively by `just notebooks-check` and `just docs-exec-check`.
 
 !!! tip "Running locally"
 
@@ -80,7 +80,7 @@ Spine planners and `@gf.materializer` passes, from single-instance placers to Ma
 
 ## Geometry & Layout Topics
 
-Focused deep-dives into band-based cross-sections, tiled dummy fill, and off-grid geometry.
+Focused deep-dives into band-based cross-sections, offset bends, tiled dummy fill, and off-grid geometry.
 
 <div class="grid cards" markdown>
 
@@ -89,6 +89,12 @@ Focused deep-dives into band-based cross-sections, tiled dummy fill, and off-gri
     ---
 
     Band profiles, extrusion, layer-stack cross-section plots, and transitions.
+
+-   **[Bends with an offset core](offset-bends.md)**
+
+    ---
+
+    Radially offset bend cores: ports that stay put, a route whose backbone does not see the shift, and what a mode solver says it buys.
 
 -   **[Dummy fill: tiling a shared cell over a region](dummy_fill.md)**
 

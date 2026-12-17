@@ -45,6 +45,15 @@ print(f"elements placed: {len(route.instances)}")
 print(f"layer: {route.layer}, route width: {route.width} µm")
 ```
 
+The router plans from the bend's **ports** — where each sits and which way it
+points — and never from the cell's polygons, so a bend whose profile is offset,
+wider or carrying extra strips changes nothing in the backbone. That is what lets
+a bend carry a deliberate lateral step of its core: a step of the waveguide at a
+junction cannot move the route, only the drawn core. The [offset
+bends](../notebooks/offset-bends.md) notebook places such a bend on a route, and
+shows the other reading, where the profile is passed to the router and the whole
+route rides off its port axis.
+
 ## Bundles between port groups
 
 `route_bundle` routes a group of ports to another group, spacing the routes so

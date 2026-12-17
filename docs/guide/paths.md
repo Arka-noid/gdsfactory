@@ -123,6 +123,18 @@ The profile sweeps along any path — here a 90° arc.
 gf.path.extrude(gf.path.arc(), x).plot()
 ```
 
+## A bend with an offset core
+
+`offset` shifts every band of a profile sideways, and on a bend that shift is
+**radial**: the drawn core leaves the centreline of the turn while the ports stay
+on it, because a port belongs to the path and not to the polygon drawn along it.
+The sign is the right of the direction of travel, so it is outward on one
+handedness of bend and inward on the other.
+
+[Bends with an offset core](../notebooks/offset-bends.md) builds that cell,
+places it on a route, works through the sign convention, and measures what the
+shift buys at a junction.
+
 ## Smooth paths between waypoints
 
 `smooth` fits a curve through a list of waypoints, easing with the given bend

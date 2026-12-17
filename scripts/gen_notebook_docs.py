@@ -58,9 +58,10 @@ NOTEBOOK_GROUPS: list[tuple[str, str, list[str]]] = [
     ),
     (
         "Geometry & Layout Topics",
-        "Focused deep-dives into band-based cross-sections, tiled dummy fill, and off-grid geometry.",
+        "Focused deep-dives into band-based cross-sections, offset bends, tiled dummy fill, and off-grid geometry.",
         [
             "cross_sections",
+            "offset-bends",
             "dummy_fill",
             "offgrid",
             "all_angle",
@@ -79,6 +80,7 @@ NOTEBOOK_TITLES: dict[str, str] = {
     "asymmetric_routing": "Asymmetric cross-sections and routing",
     "electrical": "Single-layer electrical routing: polygons on spines",
     "cross_sections": "Cross-sections",
+    "offset-bends": "Bends with an offset core",
     "dummy_fill": "Dummy fill: tiling a shared cell over a region",
     "offgrid": "Off-grid references, ports and cells",
     "all_angle": "All-angle layout without cracks: a tutorial",
@@ -95,6 +97,7 @@ NOTEBOOK_SUMMARIES: dict[str, str] = {
     "asymmetric_routing": "Asymmetric cross-sections and keeping off-centre bands continuous through turns.",
     "electrical": "Single-layer electrical polygon sweeps and bounded slope tapers on spines.",
     "cross_sections": "Band profiles, extrusion, layer-stack cross-section plots, and transitions.",
+    "offset-bends": "Radially offset bend cores: ports that stay put, a route whose backbone does not see the shift, and what a mode solver says it buys.",
     "dummy_fill": "Tile a shared fill cell over a region with keep-outs, spacing, and array references.",
     "offgrid": "Off-grid references, ports, and `flatten_to_grid` behaviour.",
     "all_angle": "Tutorial: `add_ref`, `add_ref_off_grid`, `add_port` and `connect` on and off the grid, when references bake across three levels, and an all-angle bundle measured crack-free.",
