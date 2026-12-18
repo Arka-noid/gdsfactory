@@ -67,6 +67,7 @@ nav = [
     ] },
     { "Geometry and layout topics" = [
       { "Cross-sections" = "notebooks/cross_sections.md" },
+      { "Bends with an offset core" = "notebooks/offset-bends.md" },
       { "Dummy fill" = "notebooks/dummy_fill.md" },
       { "Off-grid behaviour" = "notebooks/offgrid.md" },
       { "All-angle layout (tutorial)" = "notebooks/all_angle.md" },
